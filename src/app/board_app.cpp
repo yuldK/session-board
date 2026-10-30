@@ -2171,7 +2171,19 @@ namespace session_board {
                 save_window_placement(detail_placement_file_, placement->placement);
         }
         else if (const auto* focus { message.get<focus_session_intent>() }; focus != nullptr)
+        {
+            if (focus->close_panel && panel_ == widget_panel::status)
+            {
+                panel_ = widget_panel::none;
+                hover_trigger_ = false;
+                hover_popup_ = false;
+                hover_close_at_.reset();
+                preview_ = {};
+                preview_close_at_.reset();
+                preview_popup_hover_ = false;
+            }
             focus_session(focus->key);
+        }
         else if (const auto* widget { message.get<widget_state_intent>() }; widget != nullptr)
             pinned_ = widget->pinned;
         else if (const auto* expand { message.get<expand_session_intent>() }; expand != nullptr)
@@ -3365,8 +3377,12 @@ namespace session_board {
                 auto card { std::make_unique<status_card>(card_id, previewing, std::move(body)) };
                 card->set_access_name(provider_text(session) + u8" · " + project_text(session) + u8" · " + request);
                 card->set_cursor(luil::ui_cursor::hand);
-                // 누르면 상세 화면에서 그 세션을 고른다. 세션 창 이동은 세부 정보의 주 동작이다.
-                card->set_action(luil::ui_trigger::left_click, luil::make_message_action(open_detail_intent { .key = session_key(session), .keep_open = true }));
+                // 누르면 그 세션 창으로 간다. 창 정보가 없어 갈 수 없는 세션만 상세 화면에서 그 세션을 고른다.
+                //  - 갈 곳이 없는 줄 미리 아는 카드는 실패 안내를 띄우기보다 그 세션을 볼 수 있는 곳을 연다.
+                if (can_focus(session))
+                    card->set_action(luil::ui_trigger::left_click, luil::make_message_action(focus_session_intent { .key = session_key(session), .close_panel = true }));
+                else
+                    card->set_action(luil::ui_trigger::left_click, luil::make_message_action(open_detail_intent { .key = session_key(session), .keep_open = true }));
                 set_preview(*card, card_id, session_key(session), std::u8string { status_surface });
                 if (previewing)
                     preview_card = card.get();

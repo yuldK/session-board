@@ -290,6 +290,32 @@ try {
     Invoke-LuilElement (Wait-LuilElement -id 'widget-count')
     $null = Wait-LuilElement -id 'status-attention-name' -all_surfaces -absent
     $null = Wait-LuilElement -id 'update-count' -all_surfaces
+    # 상태 팝업 카드를 누르면 상세 화면 대신 그 세션 창으로 간다.
+    #  - 창은 위젯 자신으로, 프로세스는 다른 번호로 기록해 이동이 늘 실패하게 한다. 화면을 건드리지 않고 실패 안내로 이동 경로를 탔음을 본다.
+    @{
+        schema_version = 1; provider = 'codex'; session_id = 'focus-card'; event = 'turn_started'
+        timestamp_ms = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); summary = '창으로 갈 작업'; cwd = $work_directory
+        host_window = $script:window_handle.ToInt64(); host_process_id = 1
+    } | ConvertTo-Json -Compress | & $Executable --hook --normalized --strict --data-dir $data_directory | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Test hook failed.' }
+    Invoke-LuilElement (Wait-LuilElement -id 'widget-count')
+    Invoke-LuilElement (Wait-LuilElement -search 'status-running-\d+ .*창으로 갈 작업' -all_surfaces)
+    # 누른 상태 팝업은 닫히고 그 자리의 알림 판이 이동 실패를 알린다.
+    $null = Wait-LuilElement -id 'status-running-name' -all_surfaces -absent
+    $null = Wait-LuilElement -id 'update-notice' -name '세션 창을 찾지 못했습니다 — 창이 닫혔을 수 있습니다.' -all_surfaces
+    Assert-Layout ($null -ne (Find-LuilElement -id 'widget-detail' -name '상세 화면 열기')) 'A movable status card opened the detail window.'
+    # 창 정보가 없는 세션은 갈 곳이 없으므로 상세 화면에서 그 세션을 고른다.
+    Invoke-LuilElement (Wait-LuilElement -id 'widget-count')
+    Invoke-LuilElement (Wait-LuilElement -search 'status-running-\d+ .*알림을 만들지 않는 진행 메시지' -all_surfaces)
+    $null = Wait-LuilElement -id 'widget-detail' -name '상세 화면 닫기'
+    Invoke-LuilElement (Wait-LuilElement -id 'widget-detail')
+    $null = Wait-LuilElement -id 'widget-detail' -name '상세 화면 열기'
+    if ($null -ne (Find-LuilElement -id 'status-running-name' -all_surfaces)) {
+        Invoke-LuilElement (Wait-LuilElement -id 'widget-count')
+        $null = Wait-LuilElement -id 'status-running-name' -all_surfaces -absent
+    }
+    # 이동 실패 안내가 알림 판 머리를 잠시 대신한다.
+    $null = Wait-LuilElement -id 'update-count' -all_surfaces -timeout_seconds 12
 
     # 가장 좁은 위젯의 머릿줄은 접기·닫기만 남기고 나머지 단추를 하나로 모아 팝업으로 펼친다.
     Move-Widget $x $top_y ([int](320 * $scale)) $caption
@@ -380,7 +406,7 @@ try {
         checks = $checks; desktop = $desktop_name.ToString(); scale = $scale; isolated = $true
         header_top = $true; header_bottom = $true; header_anchor = $true; header_placement = $true; caption_hit = $true; work_area_limit = $true
         notification_above = $true; notification_below = $true; finished_work = $true; notification_scroll = $true
-        persistent_response = $true; external_response_expiry = $true; collapse_cycles = 40
+        persistent_response = $true; external_response_expiry = $true; status_card_focus = $true; collapse_cycles = 40
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $work_directory 'verification.json') -Encoding utf8NoBOM
     Write-Output "$checks widget layout and notification checks passed (isolated desktop: $desktop_name). Artifacts: $work_directory"
 }

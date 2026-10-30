@@ -189,6 +189,8 @@ namespace session_board {
     struct focus_session_intent
     {
         std::u8string key {};
+        // 상태 팝업 카드에서 간 것이면 그 판을 닫는다. 이동에 실패하면 그 자리에 다시 서는 알림 판이 안내를 보인다.
+        bool close_panel { false };
     };
     // 상세 창이 옮겨지거나 크기가 바뀌었다.
     struct detail_placement_intent
