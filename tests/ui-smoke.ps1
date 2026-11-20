@@ -196,6 +196,23 @@ try {
     }
     $null = Step "Set-LuilScroll -fraction 0.5 (Wait-LuilElement -id 'widget-opacity' -all_surfaces)"
     $null = Step "Wait-LuilElement -id 'widget-opacity-value' -all_surfaces -name '50%'"
+    # 전체 화면 숨김 스위치는 기본이 켜짐이고, 끄고 켜면 스위치가 따라 바뀐다.
+    $hide = Step "(Get-LuilState (Wait-LuilElement -id 'widget-hide-fullscreen' -all_surfaces)).toggle"
+    if ("$hide" -notmatch 'On') {
+        throw 'Hiding on fullscreen should be on by default.'
+    }
+    $null = Step "Set-LuilToggle (Wait-LuilElement -id 'widget-hide-fullscreen' -all_surfaces) -on `$false"
+    $hide = Step "(Get-LuilState (Wait-LuilElement -id 'widget-hide-fullscreen' -all_surfaces)).toggle"
+    if ("$hide" -notmatch 'Off') {
+        throw 'The fullscreen switch did not turn off.'
+    }
+    # 설정 판은 위젯 밖에 뜨는 팝업이고 표면 목록에 서지 않는다. 스위치에서 그 창까지 거슬러 올라가 찍는다.
+    $null = Step "`$panel = Wait-LuilElement -id 'widget-hide-fullscreen' -all_surfaces; while (`$null -ne `$panel -and `$panel.Current.NativeWindowHandle -eq 0) { `$panel = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent(`$panel) }; Save-LuilShot -path '$(Join-Path $data_directory 'widget-settings-panel.png')' -surface `$panel"
+    $null = Step "Set-LuilToggle (Wait-LuilElement -id 'widget-hide-fullscreen' -all_surfaces) -on `$true"
+    $hide = Step "(Get-LuilState (Wait-LuilElement -id 'widget-hide-fullscreen' -all_surfaces)).toggle"
+    if ("$hide" -notmatch 'On') {
+        throw 'The fullscreen switch did not turn back on.'
+    }
     $null = Step "Invoke-LuilElement (Wait-LuilElement -id 'widget-backdrop')"
     $null = Step "Wait-LuilElement -id 'widget-backdrop-mode' -all_surfaces -absent"
 

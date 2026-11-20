@@ -22,6 +22,8 @@ namespace session_board {
     inline constexpr std::uint32_t header_automatic_command { 9 };
     inline constexpr std::uint32_t header_top_command { 10 };
     inline constexpr std::uint32_t header_bottom_command { 11 };
+    // 전체 화면 앱이 뜨면 위젯을 숨길지를 뒤집는다.
+    inline constexpr std::uint32_t toggle_fullscreen_hide_command { 12 };
     inline constexpr float widget_default_opacity { 0.35f };
     inline constexpr int widget_width { 400 };
     inline constexpr int widget_height { 560 };
@@ -60,8 +62,15 @@ namespace session_board {
         // 저장한 배치로 연 창이면 `keep_size`를 켠다. luil이 이미 그 크기로 세웠다.
         // `dark`는 지금 앱 테마가 어두운가다. acrylic 색 막을 명암에 맞춘다.
         //  - 머릿줄 위치를 위·아래로 정해 두었으면 저장한 방향보다 그것을 따른다.
-        [[nodiscard]] bool attach(bool keep_size, bool header_bottom, header_placement placement, std::function<void()> layout_changed, std::function<bool()> dark);
+        //  - `fullscreen_changed`는 전체 화면 앱에 가려 숨었는가가 바뀔 때 부른다. 참이면 숨었다.
+        [[nodiscard]] bool attach(bool keep_size, bool header_bottom, header_placement placement
+            , std::function<void()> layout_changed, std::function<bool()> dark, std::function<void(bool)> fullscreen_changed
+        );
         void set_backdrop(widget_backdrop backdrop);
+        // 위젯이 있는 모니터를 통째로 덮는 앱이 앞에 오면 위젯을 숨길지다. 창을 붙이기 전에는 값만 둔다.
+        //  - 최대화한 보통 창과 다른 모니터의 전체 화면 앱은 셈하지 않는다.
+        //  - 사용자가 알림 영역에서 숨긴 위젯은 전체 화면이 풀려도 되살리지 않는다.
+        void set_hide_on_fullscreen(bool hide);
         // 진하기를 0~1로 다듬어 둔다. 100%에 들어서거나 벗어날 때만 합성을 다시 건다.
         void set_opacity(float opacity);
         void toggle_collapse();
@@ -80,6 +89,7 @@ namespace session_board {
         // 접기 전 높이(물리 픽셀)다. 접힌 채 닫아도 다음 실행은 펼친 크기로 연다.
         [[nodiscard]] int expanded_height() const noexcept;
         [[nodiscard]] bool pinned() const noexcept;
+        [[nodiscard]] bool hide_on_fullscreen() const noexcept;
         [[nodiscard]] widget_backdrop backdrop() const noexcept;
         [[nodiscard]] float opacity() const noexcept;
 
@@ -91,11 +101,26 @@ namespace session_board {
         void fit_position(WINDOWPOS& position);
         // 항상 위를 켜 두었고 창이 보이는데 OS의 항상 위가 풀렸는가다. 소유한 popup과 함께 내려가면 그렇게 된다.
         [[nodiscard]] bool lost_topmost() const noexcept;
+        // 전체 화면 숨김 설정에 맞춰 앞 창 훅을 걸거나 거둔다. 이미 맞으면 아무것도 하지 않는다.
+        void watch_fullscreen();
+        void unwatch_fullscreen();
+        // 앞 창의 프로세스가 바뀌었으면 크기 변화를 지켜볼 프로세스를 그쪽으로 옮긴다.
+        void watch_foreground_process();
+        // 앞 창이 위젯의 모니터를 덮는지 보고 숨기거나 되살린다.
+        void check_fullscreen();
+        static void CALLBACK fullscreen_event(HWINEVENTHOOK hook, DWORD event, HWND window, LONG object, LONG child, DWORD thread, DWORD time);
         static LRESULT CALLBACK subclass(HWND window, UINT message, WPARAM word, LPARAM data, UINT_PTR id, DWORD_PTR reference);
         HWND window_ { nullptr };
         RECT bounds_ {};
         bool collapsed_ { false };
         bool pinned_ { true };
+        bool hide_on_fullscreen_ { true };
+        // 전체 화면 앱 때문에 이 창이 숨겼는가다. 사용자가 알림 영역에서 숨긴 것과 따로 센다.
+        bool hidden_by_fullscreen_ { false };
+        HWINEVENTHOOK foreground_hook_ { nullptr };
+        HWINEVENTHOOK location_hook_ { nullptr };
+        DWORD location_process_ { 0 };
+        std::function<void(bool)> fullscreen_changed_ {};
         widget_backdrop backdrop_ { widget_backdrop::acrylic };
         float opacity_ { widget_default_opacity };
         int expanded_height_ { widget_height };

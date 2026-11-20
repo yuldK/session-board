@@ -1910,6 +1910,7 @@ namespace session_board {
         , backdrop_ { appearance.backdrop }
         , opacity_ { appearance.opacity }
         , card_opacity_ { appearance.card_opacity }
+        , hide_on_fullscreen_ { appearance.hide_on_fullscreen }
         , detail_placement_file_ { std::move(detail_placement_file) }
         , appearance_file_ { std::move(appearance_file) }
         , saved_appearance_ { std::move(appearance) }
@@ -2120,6 +2121,10 @@ namespace session_board {
             backdrop_ = backdrop->backdrop;
         else if (const auto* header { message.get<header_placement_intent>() }; header != nullptr)
             header_placement_ = header->placement;
+        else if (const auto* fullscreen { message.get<fullscreen_hide_intent>() }; fullscreen != nullptr)
+            hide_on_fullscreen_ = fullscreen->enabled;
+        else if (const auto* hidden { message.get<widget_hidden_intent>() }; hidden != nullptr)
+            hidden_by_fullscreen_ = hidden->hidden;
         else if (const auto* opacity { message.get<opacity_intent>() }; opacity != nullptr)
             opacity_ = std::clamp(opacity->value, 0.0f, 1.0f);
         else if (const auto* card { message.get<card_opacity_intent>() }; card != nullptr)
@@ -2289,7 +2294,14 @@ namespace session_board {
     {
         if (appearance_file_.empty())
             return;
-        const widget_appearance current { .theme = theme_, .accent_id = accent_id_, .backdrop = backdrop_, .opacity = opacity_, .card_opacity = card_opacity_ };
+        const widget_appearance current {
+            .theme = theme_,
+            .accent_id = accent_id_,
+            .backdrop = backdrop_,
+            .opacity = opacity_,
+            .card_opacity = card_opacity_,
+            .hide_on_fullscreen = hide_on_fullscreen_,
+        };
         if (current == saved_appearance_)
             return;
         save_widget_appearance(appearance_file_, current);
@@ -2311,14 +2323,19 @@ namespace session_board {
         actions_right_.reset();
         status_left_.reset();
         frame->tree = std::make_shared<const luil::ui_tree>(make_widget_tree(now));
-        // 알림 판과 머릿줄 판은 같은 자리에 선다. 사용자가 연 판이 앞선다.
-        if (collapsed_ && !updates_.pending().empty() && panel_ == widget_panel::none)
-            make_update_popup(*frame, now);
-        make_settings_popup(*frame);
-        make_actions_popup(*frame);
-        make_status_popup(*frame, now);
-        // 세부 정보는 카드를 그린 표면(위젯·알림·상태 팝업)이 자리를 채운 뒤에 만든다.
-        make_preview_popup(*frame, now);
+        // 전체 화면 앱에 가려 위젯이 숨은 동안은 판을 싣지 않는다. 주 창에 앵커한 popup은 주 창과 함께 숨지 않아 전체 화면 위에 남는다.
+        //  - 알림과 열어 둔 판을 따로 지우지는 않는다. 그새 기한이 지나지 않은 것은 위젯이 다시 나오면 그대로 선다.
+        if (!hidden_by_fullscreen_)
+        {
+            // 알림 판과 머릿줄 판은 같은 자리에 선다. 사용자가 연 판이 앞선다.
+            if (collapsed_ && !updates_.pending().empty() && panel_ == widget_panel::none)
+                make_update_popup(*frame, now);
+            make_settings_popup(*frame);
+            make_actions_popup(*frame);
+            make_status_popup(*frame, now);
+            // 세부 정보는 카드를 그린 표면(위젯·알림·상태 팝업)이 자리를 채운 뒤에 만든다.
+            make_preview_popup(*frame, now);
+        }
         if (detail_open_)
         {
             // 위젯으로 지켜보다가 자세히 볼 때 여는 독립 창이다. 작업 표시줄에 따로 선다.
@@ -3596,7 +3613,18 @@ namespace session_board {
             header_row->add_fit(std::move(header_element));
             header_row->add_flexible_gap();
             settings->add(std::move(header_row), widget_setting_row);
-            height += 4.0f * widget_setting_row + 3.0f * 4.0f;
+            // 전체 화면 앱이 위젯의 모니터를 덮으면 숨길지다. 앞 창을 지켜보는 훅을 위젯 창이 걸고 거두므로 그 창이 먼저 받는다.
+            luil::check_config fullscreen {
+                .owner = u8"widget-hide-fullscreen",
+                .style = luil::check_style::toggle_switch,
+                .label = u8"전체 화면 앱이 뜨면 숨기기",
+                .checked = hide_on_fullscreen_,
+                .toggle = command_action(toggle_fullscreen_hide_command),
+                .tooltip = u8"위젯이 있는 모니터를 통째로 덮는 앱이 앞에 있는 동안 위젯과 알림을 숨깁니다. 끄면 전체 화면 앱 위에도 남습니다",
+            };
+            const float fullscreen_height { std::max(widget_setting_row, luil::check_element::height_for(fullscreen)) };
+            settings->add(std::make_unique<luil::check_element>(std::move(fullscreen)), fullscreen_height);
+            height += 4.0f * widget_setting_row + fullscreen_height + 4.0f * 4.0f;
         }
 
         auto background { std::make_unique<popup_backing>(u8"settings-background", std::move(settings)) };
@@ -3777,6 +3805,9 @@ namespace session_board {
             if (const auto card { value.find("card_opacity") }; card != value.end() && card->is_number())
                 if (const auto level { card->get<float>() }; std::isfinite(level))
                     result.card_opacity = std::clamp(level, 0.0f, 1.0f);
+            // 이 칸이 없던 때의 파일은 기본값대로 숨긴다.
+            if (const auto hide { value.find("hide_on_fullscreen") }; hide != value.end() && hide->is_boolean())
+                result.hide_on_fullscreen = hide->get<bool>();
             return result;
         }
         catch (...)
@@ -3796,6 +3827,7 @@ namespace session_board {
                 { "backdrop", backdrop_name(appearance.backdrop) },
                 { "opacity", appearance.opacity },
                 { "card_opacity", appearance.card_opacity },
+                { "hide_on_fullscreen", appearance.hide_on_fullscreen },
             };
             write_json_file(file, value);
         }
@@ -3863,6 +3895,7 @@ namespace session_board {
         // 창을 붙이기 전에 값만 둔다. 붙일 때 이 값으로 합성을 처음 건다.
         window_.set_backdrop(appearance_.backdrop);
         window_.set_opacity(appearance_.opacity);
+        window_.set_hide_on_fullscreen(appearance_.hide_on_fullscreen);
         if (!window_.attach(
                 restored_, header_bottom_, header_placement_,
                 [this, &host] {
@@ -3874,7 +3907,8 @@ namespace session_board {
                     const auto frame { host.acquire_frame() };
                     const auto theme { frame != nullptr ? frame->appearance.theme : luil::theme_preference::system };
                     return theme == luil::theme_preference::system ? system_dark() : theme == luil::theme_preference::dark;
-                }))
+                },
+                [&host](const bool hidden) { host.post_app_message(luil::app_message { widget_hidden_intent { hidden } }); }))
         {
             host.post_app_message(luil::app_message { widget_failed_intent {} });
             return;
@@ -3942,6 +3976,12 @@ namespace session_board {
             if (!placement_file_.empty() && placement_.has_value())
                 save_window_placement(placement_file_, *placement_, window_.header_bottom(), window_.collapsed(), window_.placement());
             host.post_app_message(luil::app_message { header_placement_intent { placement } });
+        }
+        else if (command.command == toggle_fullscreen_hide_command)
+        {
+            // 앞 창을 지켜보는 훅은 창을 가진 UI thread에서 걸고 거둔다. 바꾼 값은 앱 상태로 알려 저장하게 한다.
+            window_.set_hide_on_fullscreen(!window_.hide_on_fullscreen());
+            host.post_app_message(luil::app_message { fullscreen_hide_intent { window_.hide_on_fullscreen() } });
         }
         else if (command.command == opacity_command || command.command == opacity_change_command)
         {

@@ -179,6 +179,16 @@ namespace session_board {
     {
         header_placement placement { header_placement::automatic };
     };
+    // 위젯 창이 전체 화면 숨김을 켜거나 끈 뒤 알리는 값이다. 설정 판의 스위치가 따라 그리고 다음 실행을 위해 저장한다.
+    struct fullscreen_hide_intent
+    {
+        bool enabled { true };
+    };
+    // 전체 화면 앱에 가려 위젯 창이 숨었거나 다시 나왔다. 숨은 동안은 위젯 밖에 뜨는 판도 띄우지 않는다.
+    struct widget_hidden_intent
+    {
+        bool hidden { false };
+    };
     // 위젯 창이 다듬어 둔 진하기다. 100%에서 DWM 합성을 꺼야 하므로 슬라이더는 위젯 창(UI thread)에 먼저 알리고,
     // 그쪽이 합성을 고친 뒤 이 값을 보낸다.
     struct opacity_intent
@@ -232,6 +242,8 @@ namespace session_board {
         widget_backdrop backdrop { widget_backdrop::acrylic };
         float opacity { widget_default_opacity };
         float card_opacity { widget_default_card_opacity };
+        // 위젯이 있는 모니터를 전체 화면 앱이 덮으면 위젯을 숨긴다. 외양은 아니지만 같은 파일에 함께 둔다.
+        bool hide_on_fullscreen { true };
 
         [[nodiscard]] bool operator==(const widget_appearance&) const = default;
     };
@@ -359,6 +371,9 @@ namespace session_board {
         header_placement header_placement_ { header_placement::automatic };
         float opacity_ { widget_default_opacity };
         float card_opacity_ { widget_default_card_opacity };
+        bool hide_on_fullscreen_ { true };
+        // 전체 화면 앱에 가려 위젯 창이 숨어 있다. 주 창을 숨겨도 그 창에 앵커한 popup은 함께 숨지 않으므로 그동안 싣지 않는다.
+        bool hidden_by_fullscreen_ { false };
         // 상세 창의 마지막 자리다. 비어 있으면 위젯 왼쪽의 기본 자리로 연다.
         //  - 파일이 비어 있으면 저장하지 않는다 (테스트 데이터로 연 실행). 그래도 이번 실행 안에서는 다시 열 때 쓴다.
         std::filesystem::path detail_placement_file_ {};

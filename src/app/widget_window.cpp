@@ -5,10 +5,55 @@
 #include <algorithm>
 #include <cwchar>
 #include <iterator>
+#include <string_view>
+#include <utility>
 
 namespace session_board {
     namespace {
         constexpr UINT_PTR subclass_id { 1 };
+        // 전체 화면 감지 훅이 부를 창이다. 위젯 창은 프로세스에 하나다.
+        widget_window* fullscreen_owner { nullptr };
+
+        // 그 창이 모니터를 통째로 덮는 전체 화면 앱인가다.
+        //  - 최대화한 보통 창은 아니다. 작업 표시줄이 자동 숨김이면 모니터를 다 덮지만 캡션이 있다.
+        //  - 바탕 화면과 작업 표시줄, 이 앱의 창(상세 화면)은 셈하지 않는다.
+        bool covers_monitor(const HWND window, const RECT& bounds)
+        {
+            if (window == nullptr
+                || IsWindowVisible(window) == FALSE
+                || IsIconic(window) != FALSE
+                || window == GetShellWindow()
+                || window == GetDesktopWindow())
+                return false;
+
+            DWORD process_id {};
+            GetWindowThreadProcessId(window, &process_id);
+            if (process_id == GetCurrentProcessId())
+                return false;
+
+            wchar_t class_name[64] {};
+            GetClassNameW(window, class_name, static_cast<int>(std::size(class_name)));
+            const std::wstring_view name { class_name };
+            if (name == L"Progman"
+                || name == L"WorkerW"
+                || name == L"Shell_TrayWnd"
+                || name == L"Shell_SecondaryTrayWnd")
+                return false;
+
+            if (IsZoomed(window) != FALSE
+                && (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) == WS_CAPTION)
+                return false;
+
+            // 그림자를 뺀 보이는 테두리로 잰다. DWM이 답하지 못하면 창 사각형으로 물러선다.
+            RECT box {};
+            if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &box, sizeof(box))))
+                GetWindowRect(window, &box);
+            return box.left <= bounds.left
+                && box.top <= bounds.top
+                && box.right >= bounds.right
+                && box.bottom >= bounds.bottom
+                ;
+        }
         constexpr int widget_minimum_width { 320 };
         constexpr int widget_minimum_height { 180 };
 
@@ -85,11 +130,14 @@ namespace session_board {
 
     widget_window::~widget_window()
     {
+        unwatch_fullscreen();
         if (window_ != nullptr)
             RemoveWindowSubclass(window_, subclass, subclass_id);
     }
 
-    bool widget_window::attach(const bool keep_size, const bool header_bottom, const header_placement placement, std::function<void()> layout_changed, std::function<bool()> dark)
+    bool widget_window::attach(const bool keep_size, const bool header_bottom, const header_placement placement
+        , std::function<void()> layout_changed, std::function<bool()> dark, std::function<void(bool)> fullscreen_changed
+    )
     {
         EnumThreadWindows(GetCurrentThreadId(), find_main_window, reinterpret_cast<LPARAM>(&window_));
         if (window_ == nullptr)
@@ -100,6 +148,7 @@ namespace session_board {
         header_bottom_ = placement == header_placement::automatic ? header_bottom : placement == header_placement::bottom;
         layout_changed_ = std::move(layout_changed);
         dark_ = std::move(dark);
+        fullscreen_changed_ = std::move(fullscreen_changed);
         tinted_dark_ = dark_ && dark_();
         GetWindowRect(window_, &bounds_);
         const LONG_PTR visible { GetWindowLongPtrW(window_, GWL_STYLE) & WS_VISIBLE };
@@ -114,7 +163,130 @@ namespace session_board {
         SetWindowPos(
             window_, HWND_TOPMOST, 0, 0, MulDiv(widget_width, static_cast<int>(dpi), 96), MulDiv(widget_height, static_cast<int>(dpi), 96), SWP_NOMOVE | SWP_NOACTIVATE | SWP_FRAMECHANGED | size_flag);
         apply_composition();
+        // 이미 전체 화면 앱이 앞에 있는 채로 뜨면 처음부터 숨는다.
+        watch_fullscreen();
         return true;
+    }
+
+    void widget_window::set_hide_on_fullscreen(const bool hide)
+    {
+        hide_on_fullscreen_ = hide;
+        if (window_ == nullptr)
+            return;
+
+        // 켜고 끈 것이 바로 반영되게 훅을 맞추고 다시 판정한다. 끄면 숨겨 둔 위젯이 여기서 되살아난다.
+        watch_fullscreen();
+        check_fullscreen();
+    }
+
+    void widget_window::watch_fullscreen()
+    {
+        // 숨기지 않기로 했으면 지켜볼 것이 없다. 앞 창이 바뀔 때마다 깨어나지 않게 훅을 거둔다.
+        if (!hide_on_fullscreen_)
+        {
+            unwatch_fullscreen();
+            return;
+        }
+        if (fullscreen_owner != nullptr)
+            return;
+
+        fullscreen_owner = this;
+        // 이 thread의 메시지 루프로 받는다 (OUTOFCONTEXT). 앞 창이 바뀔 때만 깨어난다.
+        foreground_hook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, fullscreen_event, 0, 0
+            , WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
+        );
+        watch_foreground_process();
+        check_fullscreen();
+    }
+
+    void widget_window::unwatch_fullscreen()
+    {
+        if (fullscreen_owner != this)
+            return;
+
+        if (foreground_hook_ != nullptr)
+            UnhookWinEvent(std::exchange(foreground_hook_, nullptr));
+        if (location_hook_ != nullptr)
+            UnhookWinEvent(std::exchange(location_hook_, nullptr));
+        location_process_ = 0;
+        fullscreen_owner = nullptr;
+    }
+
+    void widget_window::watch_foreground_process()
+    {
+        // 브라우저의 F11처럼 앞 창이 바뀌지 않고 전체 화면이 되는 경우가 있어 앞 창의 크기 변화도 본다.
+        // 모든 프로세스의 위치 변화를 받으면 가만히 있는 동안에도 자주 깨어나므로 앞 창의 프로세스만 본다.
+        DWORD process_id {};
+        if (const HWND foreground { GetForegroundWindow() }; foreground != nullptr)
+            GetWindowThreadProcessId(foreground, &process_id);
+        if (process_id == location_process_)
+            return;
+
+        if (location_hook_ != nullptr)
+            UnhookWinEvent(std::exchange(location_hook_, nullptr));
+        location_process_ = process_id;
+        if (process_id == 0
+            || process_id == GetCurrentProcessId())
+            return;
+
+        location_hook_ = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr, fullscreen_event, process_id, 0
+            , WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
+        );
+    }
+
+    void widget_window::check_fullscreen()
+    {
+        if (window_ == nullptr)
+            return;
+
+        // 위젯이 있는 모니터를 덮을 때만 숨는다. 다른 모니터의 전체 화면 앱 때문에 숨지는 않는다.
+        bool covered { false };
+        if (hide_on_fullscreen_)
+        {
+            MONITORINFO monitor { .cbSize = sizeof(monitor) };
+            covered = GetMonitorInfoW(MonitorFromRect(&bounds_, MONITOR_DEFAULTTONEAREST), &monitor) != FALSE
+                && covers_monitor(GetForegroundWindow(), monitor.rcMonitor)
+                ;
+        }
+        if (covered)
+        {
+            // 보이지 않으면 이미 숨겼거나 사용자가 알림 영역에서 숨긴 것이다. 뒤쪽이면 전체 화면이 풀려도 되살리지 않는다.
+            if (IsWindowVisible(window_) == FALSE)
+                return;
+
+            hidden_by_fullscreen_ = true;
+            ShowWindow(window_, SW_HIDE);
+            if (fullscreen_changed_)
+                fullscreen_changed_(true);
+            return;
+        }
+        if (!hidden_by_fullscreen_)
+            return;
+
+        // 숨기기 전의 자리와 항상 위는 창에 그대로 남아 있다. 앞 창을 빼앗지 않고 보이기만 한다.
+        hidden_by_fullscreen_ = false;
+        if (IsWindowVisible(window_) == FALSE)
+            ShowWindow(window_, SW_SHOWNA);
+        if (fullscreen_changed_)
+            fullscreen_changed_(false);
+    }
+
+    void CALLBACK widget_window::fullscreen_event(const HWINEVENTHOOK, const DWORD event, const HWND window, const LONG object, const LONG child, const DWORD, const DWORD)
+    {
+        auto* const owner { fullscreen_owner };
+        if (owner == nullptr)
+            return;
+
+        if (event == EVENT_SYSTEM_FOREGROUND)
+        {
+            owner->watch_foreground_process();
+            owner->check_fullscreen();
+            return;
+        }
+        if (object == OBJID_WINDOW
+            && child == CHILDID_SELF
+            && window == GetForegroundWindow())
+            owner->check_fullscreen();
     }
 
     void widget_window::set_backdrop(const widget_backdrop backdrop)
@@ -290,6 +462,11 @@ namespace session_board {
         return pinned_;
     }
 
+    bool widget_window::hide_on_fullscreen() const noexcept
+    {
+        return hide_on_fullscreen_;
+    }
+
     widget_backdrop widget_window::backdrop() const noexcept
     {
         return backdrop_;
@@ -305,6 +482,7 @@ namespace session_board {
         auto* const state { reinterpret_cast<widget_window*>(reference) };
         if (message == WM_NCDESTROY)
         {
+            state->unwatch_fullscreen();
             RemoveWindowSubclass(window, subclass, id);
             state->window_ = nullptr;
             return DefSubclassProc(window, message, word, data);
@@ -386,7 +564,13 @@ namespace session_board {
         {
             const RECT box { state->bounds_ };
             SetWindowPos(window, nullptr, box.left, box.top, box.right - box.left, box.bottom - box.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            // 해상도나 모니터 배치가 바뀌면 같은 앞 창이 모니터를 덮는지도 달라진다.
+            state->check_fullscreen();
         }
+        // 전체 화면 때문에 숨긴 위젯을 사용자가 알림 영역에서 다시 불렀다. 그 뒤로는 사용자가 보인 창으로 다룬다.
+        //  - 전체 화면 앱으로 돌아가면 앞 창이 바뀌므로 그때 다시 숨는다.
+        if (message == WM_SHOWWINDOW && word != FALSE && std::exchange(state->hidden_by_fullscreen_, false) && state->fullscreen_changed_)
+            state->fullscreen_changed_(false);
         // 테마 변경은 luil이 새 frame을 그리며 반영한다. 명암이 바뀌었으면 acrylic 색 막과 테두리를 다시 건다.
         if (resets_composition(message) || (message == WM_PAINT && state->dark_ && state->dark_() != state->tinted_dark_))
             state->apply_composition();
