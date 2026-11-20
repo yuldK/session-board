@@ -574,7 +574,8 @@ namespace session_board {
                 MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
             }
             catch (...)
-            {}
+            {
+            }
         }
 
         std::unique_ptr<luil::panel_element> panel(const std::u8string& id, std::unique_ptr<luil::ui_element> content)
@@ -3745,7 +3746,8 @@ namespace session_board {
             write_json_file(file, value);
         }
         catch (...)
-        {}
+        {
+        }
     }
 
     widget_appearance load_widget_appearance(const std::filesystem::path& file)
@@ -3798,7 +3800,8 @@ namespace session_board {
             write_json_file(file, value);
         }
         catch (...)
-        {}
+        {
+        }
     }
 
     bool load_widget_header_bottom(const std::filesystem::path& file) noexcept
@@ -3852,7 +3855,8 @@ namespace session_board {
         , header_placement_ { header }
         , appearance_ { std::move(appearance) }
         , instance_ { instance }
-    {}
+    {
+    }
 
     void board_delegate::on_started(luil::app_host& host)
     {

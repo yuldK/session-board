@@ -80,7 +80,8 @@ namespace session_board {
 
     jsonl_tail::jsonl_tail(const std::size_t maximum_line)
         : maximum_line_ { maximum_line }
-    {}
+    {
+    }
 
     bool jsonl_tail::ready() const noexcept
     {
@@ -128,7 +129,8 @@ namespace session_board {
                                 consume(value);
                             }
                             catch (...)
-                            {}
+                            {
+                            }
                     }
                     partial_.clear();
                     dropping_ = false;

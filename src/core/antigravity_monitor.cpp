@@ -724,7 +724,8 @@ namespace session_board {
 
     antigravity_monitor::antigravity_monitor(std::filesystem::path directory)
         : worker_ { [this, directory = std::move(directory)](const std::stop_token stop) { run(stop, directory); } }
-    {}
+    {
+    }
 
     antigravity_monitor::~antigravity_monitor()
     {

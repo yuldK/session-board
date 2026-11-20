@@ -367,7 +367,8 @@ namespace session_board {
 
     codex_monitor::codex_monitor(std::filesystem::path directory)
         : worker_ { [this, directory = std::move(directory)](const std::stop_token stop) { run(stop, directory); } }
-    {}
+    {
+    }
 
     codex_monitor::~codex_monitor()
     {

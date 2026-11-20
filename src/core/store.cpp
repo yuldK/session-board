@@ -20,7 +20,8 @@ namespace session_board {
         public:
             explicit handle(const HANDLE value)
                 : value_ { value }
-            {}
+            {
+            }
             ~handle()
             {
                 if (value_ != nullptr && value_ != INVALID_HANDLE_VALUE)

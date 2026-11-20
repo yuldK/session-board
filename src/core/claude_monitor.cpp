@@ -355,7 +355,8 @@ namespace session_board {
 
     claude_transcript::claude_transcript(const bool sidechain)
         : sidechain_ { sidechain }
-    {}
+    {
+    }
 
     bool claude_transcript::sidechain() const noexcept
     {
@@ -713,7 +714,8 @@ namespace session_board {
                     result.process_start = std::stoull(found->get<std::string>());
                 }
                 catch (...)
-                {}
+                {
+                }
             if (result.process_start != 0)
                 break;
         }
@@ -905,7 +907,8 @@ namespace session_board {
 
     claude_monitor::claude_monitor(std::filesystem::path directory)
         : worker_ { [this, directory = std::move(directory)](const std::stop_token stop) { run(stop, directory); } }
-    {}
+    {
+    }
 
     claude_monitor::~claude_monitor()
     {

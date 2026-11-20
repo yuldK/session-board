@@ -48,7 +48,8 @@ namespace session_board {
 
     claude_desktop_index::claude_desktop_index(std::vector<std::filesystem::path> roots)
         : roots_ { std::move(roots) }
-    {}
+    {
+    }
 
     void claude_desktop_index::refresh()
     {
@@ -121,7 +122,8 @@ namespace session_board {
             }
         }
         catch (...)
-        {}
+        {
+        }
         if (!roaming.empty())
             candidates.push_back(roaming / L"Claude" / L"claude-code-sessions");
         std::vector<std::filesystem::path> result {};

@@ -39,9 +39,11 @@ namespace session_board {
         bool collapsed { false };
     };
     struct close_intent
-    {};
+    {
+    };
     struct refresh_intent
-    {};
+    {
+    };
     struct acknowledge_update_intent
     {
         std::string provider {};
@@ -50,10 +52,12 @@ namespace session_board {
     };
     // 응답을 기다리지 않는 알림을 모두 숨긴다.
     struct acknowledge_all_intent
-    {};
+    {
+    };
     // 위젯의 최근 완료·종료 묶음을 비운다. 새 소식이 오면 그 세션은 다시 보인다.
     struct clear_completed_intent
-    {};
+    {
+    };
     // 카드 위에 머무르면 옆에 세부 정보를 띄우고, 떠나면 닫는다.
     struct preview_intent
     {
@@ -79,9 +83,11 @@ namespace session_board {
         std::string provider {};
     };
     struct working_intent
-    {};
+    {
+    };
     struct theme_intent
-    {};
+    {
+    };
     struct theme_mode_intent
     {
         luil::theme_preference theme { luil::theme_preference::dark };
@@ -120,7 +126,8 @@ namespace session_board {
         bool inside { false };
     };
     struct widget_failed_intent
-    {};
+    {
+    };
     struct scroll_intent
     {
         float value { 0.0f };
@@ -155,7 +162,8 @@ namespace session_board {
         bool keep_open { false };
     };
     struct close_detail_intent
-    {};
+    {
+    };
     struct detail_metrics_intent
     {
         float width { 0.0f };

@@ -65,7 +65,8 @@ namespace session_board {
                         }
                     }
                     catch (...)
-                    {}
+                    {
+                    }
                 save_event(directory, *event);
             }
         }
