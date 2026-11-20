@@ -89,6 +89,8 @@ namespace session_board {
         // 머릿줄 화면 좌표를 두고 작업 영역 안에 창을 맞춘다. 높이는 접기 전 높이다.
         [[nodiscard]] widget_layout fit(const RECT& work, int x, int header_y, int width, int height, int caption) const noexcept;
         void fit_position(WINDOWPOS& position);
+        // 항상 위를 켜 두었고 창이 보이는데 OS의 항상 위가 풀렸는가다. 소유한 popup과 함께 내려가면 그렇게 된다.
+        [[nodiscard]] bool lost_topmost() const noexcept;
         static LRESULT CALLBACK subclass(HWND window, UINT message, WPARAM word, LPARAM data, UINT_PTR id, DWORD_PTR reference);
         HWND window_ { nullptr };
         RECT bounds_ {};

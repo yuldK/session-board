@@ -70,6 +70,30 @@ if ($null -ne $grip) {
 '{0};{1};{2};{3}' -f $style, $extended, $hit, $attributes
 '@
 
+# 위젯의 항상 위를 밖에서 풀고(HWND_NOTOPMOST) 위젯이 스스로 되돌리기를 기다린다.
+$lower_widget = @'
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class SessionBoardOrder {
+    [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtrW(IntPtr window, int index);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+}
+"@ -ErrorAction SilentlyContinue
+$handle = Find-LuilMainWindow -process_id __APP_PROCESS_ID__
+if (-not [SessionBoardOrder]::SetWindowPos($handle, [IntPtr]::new(-2), 0, 0, 0, 0, 0x13)) {
+    throw 'The widget could not be lowered out of the topmost band.'
+}
+$deadline = [DateTime]::UtcNow.AddSeconds(3)
+while (([SessionBoardOrder]::GetWindowLongPtrW($handle, -20).ToInt64() -band 8) -eq 0) {
+    if ([DateTime]::UtcNow -gt $deadline) {
+        throw 'The widget did not restore its topmost state after it was lowered.'
+    }
+    Start-Sleep -Milliseconds 20
+}
+'restored'
+'@
+
 function Assert-WidgetWindow([bool]$topmost = $true) {
     # 확인 코드는 격리 데스크톱의 작업자가 글로 받아 돌리므로 위젯 프로세스를 글에 넣어 보낸다.
     # Hook도 같은 이름의 프로세스라 이름으로 찾지 않는다.
@@ -218,6 +242,9 @@ try {
     Assert-WidgetWindow -topmost $false
     $null = Step "Invoke-LuilElement (Wait-LuilElement -id 'widget-pin')"
     $null = Step "Wait-LuilElement -id 'widget-pin' -name '항상 위에 표시 해제'"
+    Assert-WidgetWindow
+    # 소유한 popup이 일반 창 뒤로 내려가면 Windows가 위젯의 항상 위도 함께 푼다. 밖에서 같은 일을 일으켜도 위젯이 되돌린다.
+    $null = Step ($lower_widget.Replace('__APP_PROCESS_ID__', [string]$script:luil_process.Id))
     Assert-WidgetWindow
     $null = Step "Save-LuilShot -path '$(Join-Path $data_directory 'widget-dark.png')'"
 

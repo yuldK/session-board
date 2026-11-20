@@ -68,6 +68,14 @@ namespace session_board {
             function(window, &data);
         }
 
+        // 풀린 항상 위를 되돌리라고 위젯이 자기 창에 게시하는 메시지다.
+        //  - luil이 주 창에서 WM_APP 대역을 쓰므로 등록한 메시지로 받는다. 등록하지 못하면 0이고 그때는 되돌리지 않는다.
+        UINT restore_topmost_message()
+        {
+            static const UINT message { RegisterWindowMessageW(L"SessionBoard.RestoreTopmost.v1") };
+            return message;
+        }
+
         // 창 상태가 바뀌어 luil이 DWM 테두리를 다시 거는 메시지들이다.
         bool resets_composition(const UINT message) noexcept
         {
@@ -224,6 +232,11 @@ namespace session_board {
         SetWindowPos(window_, pinned_ ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
+    bool widget_window::lost_topmost() const noexcept
+    {
+        return pinned_ && IsWindowVisible(window_) != FALSE && (GetWindowLongPtrW(window_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
+    }
+
     HWND widget_window::handle() const noexcept
     {
         return window_;
@@ -296,6 +309,14 @@ namespace session_board {
             state->window_ = nullptr;
             return DefSubclassProc(window, message, word, data);
         }
+        const UINT restore_topmost { restore_topmost_message() };
+        if (restore_topmost != 0 && message == restore_topmost)
+        {
+            // 게시한 뒤 사용자가 항상 위를 껐거나 이미 되돌아왔으면 건드리지 않는다. 자리·크기·활성 창은 그대로 둔다.
+            if (state->lost_topmost())
+                SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            return 0;
+        }
         const int dpi { static_cast<int>(GetDpiForWindow(window)) };
         if (message == WM_NCCALCSIZE)
             return 0;
@@ -357,6 +378,10 @@ namespace session_board {
         // 크기가 바뀌는 배치는 luil이 미루며 그 크기의 metrics를 알린다. 그때 여기 오는 것은 옮기지 않은 알림이다.
         if (message == WM_WINDOWPOSCHANGED && state->layout_changed_ && (reinterpret_cast<const WINDOWPOS*>(data)->flags & SWP_NOMOVE) == 0)
             state->layout_changed_();
+        // 위젯이 소유한 popup(알림 카드·세부 정보·설정 판)이 일반 창 뒤로 내려가면 Windows가 위젯도 함께 내려 항상 위가 풀린다.
+        // 같은 배치에서 여러 창이 통지를 받으므로 그 변경이 끝난 뒤에 되돌린다 (luil 도킹 표면과 같은 길이다).
+        if (message == WM_WINDOWPOSCHANGED && restore_topmost != 0 && state->lost_topmost())
+            PostMessageW(window, restore_topmost, 0, 0);
         if (message == WM_DISPLAYCHANGE || message == WM_SETTINGCHANGE)
         {
             const RECT box { state->bounds_ };
