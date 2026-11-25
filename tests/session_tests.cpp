@@ -78,7 +78,9 @@ namespace session_board {
             require(snapshot.active_tools.size() == 2, "Parallel tools lost.");
             require(apply_event(snapshot, event("approval_requested")), "Approval rejected.");
             require(snapshot.status == session_status::waiting_approval, "Approval not visible.");
+            // 앞서 만든 사건을 다시 쓰므로 시각을 새로 매긴다. 그 사이 밀리초가 넘어가면 지난 사건으로 버려진다.
             tool.event = "tool_finished";
+            tool.timestamp_ms = now_ms();
             require(apply_event(snapshot, tool), "Tool result rejected.");
             require(snapshot.active_tools.size() == 1 && snapshot.status == session_status::running, "Parallel completion lost.");
             require(apply_event(snapshot, event("turn_finished")), "Stop rejected.");
@@ -115,13 +117,15 @@ namespace session_board {
                 input["failure"] = reason;
                 return parse_event(input);
             };
+            // turn 시작을 실패보다 먼저 만든다. 시작이 늦게 만들어지면 실패가 지난 사건으로 버려진다.
+            const auto start { event("turn_started", "claude") };
             const auto failure { claude_event("failed", "rate_limit") };
             require(failure.failure == "rate_limit", "Failure reason lost.");
             require(claude_event("failed", "Rate Limit!").failure.empty(), "Malformed failure reason kept.");
             const auto stray { claude_event("turn_finished", "rate_limit") };
             require(stray.failure.empty(), "Failure reason kept on a non-failure event.");
             session_snapshot snapshot {};
-            require(apply_event(snapshot, event("turn_started", "claude")) && apply_event(snapshot, failure), "Failure rejected.");
+            require(apply_event(snapshot, start) && apply_event(snapshot, failure), "Failure rejected.");
             require(snapshot.status == session_status::failed && snapshot.failure == "rate_limit", "Failure reason not stored.");
             require(parse_snapshot(serialize_snapshot(snapshot)).failure == "rate_limit", "Failure reason not persisted.");
             require(failure_label("rate_limit") == "사용 한도 도달" && failure_label("새 종류") == "API 오류", "Failure label differs.");
@@ -489,9 +493,10 @@ namespace session_board {
 
         void widget_lifecycle()
         {
-            const auto now { now_ms() };
             session_snapshot snapshot {};
             auto first { event("turn_started") };
+            // 보존 기한은 사건 시각에서 잰다. 시계를 따로 읽으면 그 사이 밀리초가 넘어가 기한 검사가 1ms 어긋난다.
+            const auto now { first.timestamp_ms };
             first.title = "첫 요청";
             require(apply_event(snapshot, first), "Initial request rejected.");
             auto next { first };
