@@ -19,7 +19,11 @@ namespace session_board {
     using hook_settings_updater = bool (*)(nlohmann::ordered_json&, const std::filesystem::path&);
     [[nodiscard]] std::filesystem::path default_hook_install_directory();
     // Hook으로 등록할 실행 파일의 이름이다. 앱이 `--hook` 인자로 Hook을 처리하므로 앱 자신이다.
+#ifdef _WIN32
     inline constexpr std::wstring_view hook_executable_name { L"session-board.exe" };
+#else
+    inline constexpr std::wstring_view hook_executable_name { L"session-board" };
+#endif
     // 지금 실행 중인 앱 실행 파일이다. 앱은 자신을 설치 폴더로 복사해 Hook으로 등록한다.
     [[nodiscard]] std::filesystem::path app_executable();
     // 우리가 등록한 Hook 명령인가다. 예전 helper(`session-board-hook.exe`) 명령도 우리 것으로 보고 새 명령으로 바꿔 끼운다.

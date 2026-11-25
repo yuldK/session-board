@@ -3,7 +3,7 @@
 #include "core/claude_monitor.h"
 #include "core/store.h"
 
-#include <windows.h>
+#include "test_support.h"
 
 #include <nlohmann/json.hpp>
 
@@ -38,24 +38,12 @@ namespace session_board {
             return input;
         }
 
-        std::uint64_t own_process_start()
-        {
-            FILETIME created {};
-            FILETIME exited {};
-            FILETIME kernel {};
-            FILETIME user {};
-            if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
-                throw std::runtime_error { "Cannot read process time." };
-            return ULARGE_INTEGER { created.dwLowDateTime, created.dwHighDateTime }.QuadPart;
-        }
+        using test::iso_now;
+        using test::own_process_start;
 
-        std::string iso_now()
+        std::uint32_t own_process_id()
         {
-            SYSTEMTIME time {};
-            GetSystemTime(&time);
-            std::array<char, 32> text {};
-            std::snprintf(text.data(), text.size(), "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ", time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond, time.wMilliseconds);
-            return text.data();
+            return platform::current_process_id();
         }
 
         nlohmann::json line(const std::string& type, nlohmann::json extra = nlohmann::json::object())
@@ -175,7 +163,7 @@ namespace session_board {
             reader.consume(prompt("prompt-3", "또 다음"));
             reader.consume(assistant({ { { "type", "text" }, { "text", "계속 확인하겠습니다." } } }));
             reader.consume(assistant({ { { "type", "tool_use" }, { "id", "toolu_4" }, { "name", "Read" } } }));
-            auto limited { assistant({ { { "type", "text" }, { "text", "You've hit your weekly limit · resets Sep 28" } } }, "stop_sequence") };
+            auto limited = assistant({ { { "type", "text" }, { "text", "You've hit your weekly limit · resets Sep 28" } } }, "stop_sequence");
             limited["isApiErrorMessage"] = true;
             limited["error"] = "rate_limit";
             reader.consume(limited);
@@ -198,10 +186,10 @@ namespace session_board {
             const nlohmann::json build_input { { "command", "cmake --build" }, { "description", "Release 빌드" }, { "run_in_background", true } };
             reader.consume(assistant({ { { "type", "tool_use" }, { "id", "toolu_bg" }, { "name", "Bash" }, { "input", build_input } } }));
             reader.consume(assistant({ { { "type", "tool_use" }, { "id", "toolu_fg" }, { "name", "Bash" }, { "input", { { "command", "ls" }, { "description", "목록" } } } } }));
-            auto started { tool_result("toolu_bg") };
+            auto started = tool_result("toolu_bg");
             started["toolUseResult"] = { { "interrupted", false }, { "backgroundTaskId", "bg1" } };
             reader.consume(started);
-            auto plain { tool_result("toolu_fg") };
+            auto plain = tool_result("toolu_fg");
             plain["toolUseResult"] = { { "stdout", "x" } };
             reader.consume(plain);
             const auto& view { reader.snapshot() };
@@ -209,7 +197,7 @@ namespace session_board {
                     && view.children[0].status == session_status::running && view.children[0].parent_tool_id == "toolu_bg",
                 "Background command not collected.");
             reader.consume(assistant({ { { "type", "tool_use" }, { "id", "toolu_bg2" }, { "name", "PowerShell" }, { "input", { { "description", "5분 테스트" }, { "run_in_background", true } } } } }));
-            auto second { tool_result("toolu_bg2") };
+            auto second = tool_result("toolu_bg2");
             second["toolUseResult"] = { { "backgroundTaskId", "bg2" } };
             reader.consume(second);
             reader.consume(assistant({ { { "type", "tool_use" }, { "id", "toolu_stop" }, { "name", "TaskStop" }, { "input", { { "task_id", "bg2" } } } } }));
@@ -257,19 +245,19 @@ namespace session_board {
 
         void runtime()
         {
-            nlohmann::json base { { "pid", GetCurrentProcessId() }, { "sessionId", session_id }, { "cwd", "E:/fixture" }, { "status", "busy" }, { "name", "등록 이름" } };
+            nlohmann::json base { { "pid", own_process_id() }, { "sessionId", session_id }, { "cwd", "E:/fixture" }, { "status", "busy" }, { "name", "등록 이름" } };
             base["procStart"] = std::to_string(own_process_start());
             base["updatedAt"] = 1000;
             base["statusUpdatedAt"] = 2000;
             const auto parsed { parse_claude_runtime(base) };
             require(parsed.has_value() && parsed->updated_ms == 2000 && claude_process_alive(*parsed), "Own process not verified.");
-            auto reused { base };
+            auto reused = base;
             reused["procStart"] = "1";
             require(!claude_process_alive(*parse_claude_runtime(reused)), "Reused PID accepted.");
-            auto remote { base };
+            auto remote = base;
             remote["pidDomain"] = "wsl:not-this-host";
             require(!claude_process_alive(*parse_claude_runtime(remote)), "Other host accepted.");
-            auto missing { base };
+            auto missing = base;
             missing.erase("procStart");
             require(!claude_process_alive(*parse_claude_runtime(missing)), "Unverifiable registry accepted.");
             require(!parse_claude_runtime({ { "pid", 1 } }).has_value(), "Registry without session ID accepted.");
@@ -302,7 +290,7 @@ namespace session_board {
             require(snapshot.status == session_status::idle && !snapshot.turn_closed && snapshot.runtime_loaded, "Idle open session not kept.");
 
             // 열기 전에 끝난 응답은 이번에 처리한 것이 아니다. 연 뒤에 끝난 응답만 응답 완료다.
-            auto opened { base };
+            auto opened = base;
             opened["status"] = "idle";
             opened["startedAt"] = 5000;
             opened["updatedAt"] = 5500;
@@ -385,17 +373,17 @@ namespace session_board {
             const auto project { home / "projects" / "E--fixture" };
             std::filesystem::create_directories(home / "sessions");
             std::filesystem::create_directories(project / session_id / "subagents");
-            const auto registry { home / "sessions" / (std::to_string(GetCurrentProcessId()) + ".json") };
+            const auto registry { home / "sessions" / (std::to_string(own_process_id()) + ".json") };
             const auto write_registry = [&](const std::string& status) {
-                nlohmann::json value { { "pid", GetCurrentProcessId() }, { "sessionId", session_id }, { "cwd", "E:\\fixture" }, { "status", status }, { "name", "열린 대화" } };
+                nlohmann::json value { { "pid", own_process_id() }, { "sessionId", session_id }, { "cwd", "E:\\fixture" }, { "status", status }, { "name", "열린 대화" } };
                 value["procStart"] = std::to_string(own_process_start());
                 value["updatedAt"] = now_ms();
                 value["statusUpdatedAt"] = now_ms();
                 std::ofstream { registry, std::ios::binary } << value.dump();
             };
             write_registry("busy");
-            std::ofstream { home / "sessions" / (std::to_string(GetCurrentProcessId()) + ".secret.key"), std::ios::binary } << "not json";
-            const nlohmann::json pending { { "pid", GetCurrentProcessId() }, { "sessionId", "registry-only" }, { "procStart", std::to_string(own_process_start()) }, { "status", "idle" } };
+            std::ofstream { home / "sessions" / (std::to_string(own_process_id()) + ".secret.key"), std::ios::binary } << "not json";
+            const nlohmann::json pending { { "pid", own_process_id() }, { "sessionId", "registry-only" }, { "procStart", std::to_string(own_process_start()) }, { "status", "idle" } };
             std::ofstream { home / "sessions" / "1.json", std::ios::binary } << pending.dump();
             const auto path { project / (session_id + ".jsonl") };
             {
@@ -446,7 +434,9 @@ namespace session_board {
             const std::string replacement_text { prompt("prompt-2", "새 요청").dump() + '\n' + assistant({ { { "type", "text" }, { "text", "교체된 기록을 확인 중입니다." } } }).dump() };
             // 이전보다 큰 파일로 바꿔 크기 감소만 감지하는 수집기의 누락도 확인한다.
             std::ofstream { replacement, std::ios::binary } << replacement_text << std::string(static_cast<std::size_t>(std::filesystem::file_size(path)), ' ') << '\n';
-            require(MoveFileExW(replacement.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE, "Transcript fixture replacement failed.");
+            std::error_code renamed {};
+            std::filesystem::rename(replacement, path, renamed);
+            require(!renamed, "Transcript fixture replacement failed.");
             require(wait([](const auto& session) { return session.summary == "교체된 기록을 확인 중입니다."; }), "Replaced transcript not reloaded.");
             // 끝 표시를 남기지 못한 포그라운드 하위는 부모 응답이 끝나면 확인 불가로 닫힌다.
             std::ofstream { project / session_id / "subagents" / "agent-2.meta.json", std::ios::binary } << nlohmann::json { { "agentType", "Plan" }, { "description", "끝 표시 없음" } }.dump();
@@ -490,15 +480,16 @@ namespace session_board {
 
             auto result { ensure_claude_hooks(settings, source, install) };
             require(result.changed && result.helper_updated && result.error.empty() && std::filesystem::exists(result.backup), "Hooks not registered on first start.");
-            require(file_text(install / "session-board.exe") == "helper-v1", "Helper not installed.");
+            require(file_text(install / hook_executable_name) == "helper-v1", "Helper not installed.");
             require(file_text(result.backup) == original, "Backup differs from original settings.");
-            auto document { nlohmann::ordered_json::parse(file_text(settings)) };
+            auto document = nlohmann::ordered_json::parse(file_text(settings));
             require(document.begin().key() == "permissions" && document.contains("알 수 없는 키") && document["permissions"]["deny"].size() == 1, "Existing settings not preserved.");
             require(document["hooks"]["PreToolUse"].size() == 2 && document["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "python guard.py", "Existing hook lost.");
-            const auto command { claude_hook_command(install / "session-board.exe") };
-            require(command.ends_with("session-board.exe --hook --provider claude"), "Hook command does not call the app in hook mode.");
+            const auto command { claude_hook_command(install / hook_executable_name) };
+            require(command.ends_with(test::helper_name() + "\" --hook --provider claude") || command.ends_with(test::helper_name() + " --hook --provider claude"),
+                "Hook command does not call the app in hook mode.");
             // 예전 helper 명령은 우리 항목으로 보고 새 명령으로 바꿔 끼운다.
-            auto legacy { nlohmann::ordered_json::parse(R"({"hooks":{"Stop":[{"hooks":[{"type":"command","command":"C:/old/session-board-hook.exe --provider claude"}]}]}})") };
+            auto legacy = nlohmann::ordered_json::parse(R"({"hooks":{"Stop":[{"hooks":[{"type":"command","command":"C:/old/session-board-hook.exe --provider claude"}]}]}})");
             require(update_claude_hook_settings(legacy, command) && legacy["hooks"]["Stop"].size() == 1 && legacy["hooks"]["Stop"][0]["hooks"][0]["command"] == command, "Legacy helper not replaced.");
             for (const char* event :
                 { "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd" })
@@ -513,7 +504,7 @@ namespace session_board {
 
             std::ofstream { source, std::ios::binary } << "helper-v2";
             result = ensure_claude_hooks(settings, source, install);
-            require(result.helper_updated && !result.changed && file_text(install / "session-board.exe") == "helper-v2", "Updated helper not installed.");
+            require(result.helper_updated && !result.changed && file_text(install / hook_executable_name) == "helper-v2", "Updated helper not installed.");
 
             document = nlohmann::ordered_json::parse(registered);
             document["hooks"]["Stop"].push_back(document["hooks"]["Stop"].back());
@@ -573,7 +564,7 @@ namespace session_board {
 
 int main()
 {
-    const auto directory { std::filesystem::temp_directory_path() / (L"session-board-claude-test-" + std::to_wstring(GetCurrentProcessId())) };
+    const auto directory { session_board::test::temporary_directory("session-board-claude-test") };
     try
     {
         std::filesystem::remove_all(directory);

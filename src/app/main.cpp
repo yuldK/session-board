@@ -1,10 +1,13 @@
 #include "app/board_app.h"
+#include "app/launch.h"
 #include "app/resource.h"
 #include "core/hook_command.h"
 
 #include <windows.h>
 
 #include <iostream>
+#include <utility>
+#include <vector>
 
 int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int)
 {
@@ -16,20 +19,8 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int)
     {
         luil::win32::enable_per_monitor_dpi_awareness();
         const luil::win32::com_sta_scope com {};
-        std::filesystem::path directory { session_board::default_data_directory() };
-        bool open_detail { false };
-        std::filesystem::path codex_directory { session_board::default_codex_directory() };
-        bool custom_data { false };
-        bool custom_codex { false };
-        bool discovery { true };
-        bool codex_hooks { true };
-        std::filesystem::path claude_directory { session_board::default_claude_directory() };
-        bool custom_claude { false };
-        bool claude_discovery { true };
-        bool claude_hooks { true };
-        std::filesystem::path antigravity_directory { session_board::default_antigravity_directory() };
-        bool custom_antigravity { false };
-        bool antigravity_discovery { true };
+        const auto arguments { luil::win32::command_line_arguments() };
+        auto options { session_board::parse_launch_options(arguments.value_or(std::vector<std::u8string> {})) };
         luil::win32::window_config config {};
         config.class_name = L"SessionBoard.Main";
         config.caption = session_board::widget_caption();
@@ -44,110 +35,29 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int)
         config.minimum_client_height = 180;
         config.resize_border_thickness = 6;
         config.resize_corner_thickness = 14;
-        if (const auto arguments { luil::win32::command_line_arguments() }; arguments.has_value())
-            for (std::size_t index { 1 }; index < arguments->size(); ++index)
-            {
-                const auto& argument { (*arguments)[index] };
-                if (argument == u8"--data-dir" && index + 1 < arguments->size())
-                {
-                    directory = std::filesystem::path { (*arguments)[++index] };
-                    custom_data = true;
-                }
-                else if (argument == u8"--codex-home" && index + 1 < arguments->size())
-                {
-                    codex_directory = std::filesystem::path { (*arguments)[++index] };
-                    custom_codex = true;
-                }
-                else if (argument == u8"--no-codex-discovery")
-                    discovery = false;
-                else if (argument == u8"--no-codex-hooks")
-                    codex_hooks = false;
-                else if (argument == u8"--claude-home" && index + 1 < arguments->size())
-                {
-                    claude_directory = std::filesystem::path { (*arguments)[++index] };
-                    custom_claude = true;
-                }
-                else if (argument == u8"--no-claude-discovery")
-                    claude_discovery = false;
-                else if (argument == u8"--no-claude-hooks")
-                    claude_hooks = false;
-                else if (argument == u8"--antigravity-home" && index + 1 < arguments->size())
-                {
-                    antigravity_directory = std::filesystem::path { (*arguments)[++index] };
-                    custom_antigravity = true;
-                }
-                else if (argument == u8"--no-antigravity-discovery")
-                    antigravity_discovery = false;
-                else if (argument == u8"--detail")
-                    open_detail = true;
-                // 예전 실행 인자다. 이제 위젯이 기본이라 하는 일이 없다.
-                else if (argument == u8"--compact")
-                    continue;
-                else if (argument.starts_with(u8"--position="))
-                    config.initial_position = luil::win32::parse_window_position(std::u8string_view { argument }.substr(11));
-            }
+        config.initial_position = options.position;
         // 같은 구성·같은 데이터 폴더의 위젯이 떠 있으면 그 창을 앞으로 부르고 끝낸다. Hook 등록보다 먼저 본다.
-        session_board::single_instance instance { directory };
+        session_board::single_instance instance { options.data_directory };
         if (!instance.acquire())
             return 0;
-        // 테스트 데이터로 연 실행은 사용자의 위젯 자리를 바꾸지 않는다. `--position`을 주면 저장한 자리보다 앞선다.
-        std::filesystem::path placement_file {};
-        std::filesystem::path detail_placement_file {};
-        std::filesystem::path appearance_file {};
-        session_board::widget_appearance appearance {};
-        if (!custom_data)
-        {
-            placement_file = directory.parent_path() / (L"widget-" + std::wstring { session_board::build_flavor() } + L".json");
-            detail_placement_file = directory.parent_path() / (L"detail-" + std::wstring { session_board::build_flavor() } + L".json");
-            appearance_file = directory.parent_path() / (L"appearance-" + std::wstring { session_board::build_flavor() } + L".json");
-            appearance = session_board::load_widget_appearance(appearance_file);
-        }
-        if (!placement_file.empty() && !config.initial_position.has_value())
-            config.initial_placement = session_board::load_window_placement(placement_file);
-        std::optional<session_board::codex_hook_result> codex_hook_result {};
-        if (codex_hooks && discovery && !custom_data && !custom_codex && !codex_directory.empty())
-            try
-            {
-                codex_hook_result = session_board::ensure_codex_hooks(codex_directory / L"hooks.json", session_board::app_executable(), session_board::default_hook_install_directory());
-            }
-            catch (...)
-            {
-                codex_hook_result = session_board::codex_hook_result { .error = "Codex Hook 설치 위치를 찾지 못했습니다." };
-            }
-        if (!discovery || (custom_data && !custom_codex))
-            codex_directory.clear();
-        // 테스트용 데이터·Claude 홈을 지정한 실행은 사용자의 실제 Claude 설정을 바꾸지 않는다.
-        std::optional<session_board::claude_hook_result> hook_result {};
-        if (claude_hooks && claude_discovery && !custom_data && !custom_claude && !claude_directory.empty())
-            try
-            {
-                hook_result = session_board::ensure_claude_hooks(claude_directory / L"settings.json", session_board::app_executable(), session_board::default_hook_install_directory());
-            }
-            catch (...)
-            {
-                hook_result = session_board::claude_hook_result { .error = "Claude Hook 설치 위치를 찾지 못했습니다." };
-            }
-        if (!claude_discovery || (custom_data && !custom_claude))
-            claude_directory.clear();
-        // Antigravity는 아직 Hook을 등록하지 않고 로컬 기록만 읽는다. 테스트 데이터로 연 실행은 지정한 홈만 읽는다.
-        if (!antigravity_discovery || (custom_data && !custom_antigravity))
-            antigravity_directory.clear();
+        auto launch { session_board::prepare_launch(std::move(options)) };
+        config.initial_placement = launch.placement;
         session_board::board_driver driver {
-            std::move(directory),
-            open_detail,
-            std::move(codex_directory),
-            std::move(claude_directory),
-            std::move(hook_result),
-            std::move(codex_hook_result),
-            std::move(detail_placement_file),
-            appearance,
-            std::move(appearance_file),
-            std::move(antigravity_directory),
+            std::move(launch.data_directory),
+            launch.open_detail,
+            std::move(launch.codex_directory),
+            std::move(launch.claude_directory),
+            std::move(launch.claude_hooks),
+            std::move(launch.codex_hooks),
+            std::move(launch.detail_placement_file),
+            launch.appearance,
+            std::move(launch.appearance_file),
+            std::move(launch.antigravity_directory),
         };
-        const bool header_bottom { config.initial_placement.has_value() && session_board::load_widget_header_bottom(placement_file) };
-        const bool collapsed { config.initial_placement.has_value() && session_board::load_widget_collapsed(placement_file) };
-        const auto header { session_board::load_widget_header_placement(placement_file) };
-        session_board::board_delegate delegate { std::move(placement_file), config.initial_placement.has_value(), &instance, std::move(appearance), header_bottom, collapsed, header };
+        const bool restored { launch.placement.has_value() };
+        session_board::board_delegate delegate {
+            std::move(launch.placement_file), restored, &instance, std::move(launch.appearance), launch.header_bottom, launch.collapsed, launch.header,
+        };
         session_board::board_policy policy {};
         luil::win32::window_environment environment {};
         environment.driver = &driver;

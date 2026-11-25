@@ -1,7 +1,6 @@
 #include "core/claude_hooks.h"
 
-#include <shlobj.h>
-#include <windows.h>
+#include "core/platform.h"
 
 #include <nlohmann/json.hpp>
 
@@ -66,26 +65,32 @@ namespace session_board {
         struct file_stamp
         {
             bool exists { false };
-            FILETIME written {};
+            std::filesystem::file_time_type written {};
             std::uint64_t size { 0 };
 
             [[nodiscard]] bool operator==(const file_stamp& other) const noexcept
             {
-                return exists == other.exists && size == other.size && CompareFileTime(&written, &other.written) == 0;
+                return exists == other.exists && size == other.size && written == other.written;
             }
         };
 
         file_stamp stamp(const std::filesystem::path& path)
         {
-            WIN32_FILE_ATTRIBUTE_DATA data {};
-            if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data))
+            std::error_code error {};
+            const auto status { std::filesystem::status(path, error) };
+            if (error || !std::filesystem::exists(status))
             {
-                const auto error { GetLastError() };
-                if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+                if (!error || error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory)
                     return {};
                 throw std::runtime_error { "Cannot inspect settings." };
             }
-            return { true, data.ftLastWriteTime, ULARGE_INTEGER { data.nFileSizeLow, data.nFileSizeHigh }.QuadPart };
+            const auto written { std::filesystem::last_write_time(path, error) };
+            if (error)
+                throw std::runtime_error { "Cannot inspect settings." };
+            const auto size { std::filesystem::is_regular_file(status) ? std::filesystem::file_size(path, error) : 0 };
+            if (error)
+                throw std::runtime_error { "Cannot inspect settings." };
+            return { true, written, static_cast<std::uint64_t>(size) };
         }
 
         std::string read_text(const std::filesystem::path& path)
@@ -98,11 +103,7 @@ namespace session_board {
 
         void replace_file(const std::filesystem::path& source, const std::filesystem::path& target)
         {
-            if (!MoveFileExW(source.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-            {
-                DeleteFileW(source.c_str());
-                throw std::runtime_error { "Cannot replace file." };
-            }
+            platform::replace_file(source, target);
         }
 
         bool same_contents(const std::filesystem::path& left, const std::filesystem::path& right)
@@ -137,74 +138,38 @@ namespace session_board {
             if (std::filesystem::equivalent(source, installed, error) || same_contents(source, installed))
                 return false;
             std::filesystem::create_directories(installed.parent_path());
-            const std::filesystem::path temporary { installed.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp" };
-            if (!CopyFileW(source.c_str(), temporary.c_str(), FALSE))
+            const std::filesystem::path temporary { platform::temporary_sibling(installed) };
+            if (!std::filesystem::copy_file(source, temporary, std::filesystem::copy_options::overwrite_existing, error) || error)
                 throw std::runtime_error { "Cannot copy helper." };
+            // macOS는 실행 중인 사본도 바꿔 끼울 수 있다. 그 Hook은 옛 파일로 끝까지 돌고 다음 호출이 새 사본을 연다.
             replace_file(temporary, installed);
             // 고지는 실행 파일 resource에 실렸다. 앞 판이 옆에 복사해 둔 라이선스 파일은 지운다.
-            std::filesystem::remove(installed.parent_path() / L"json-LICENSE.txt", error);
+            std::filesystem::remove(installed.parent_path() / "json-LICENSE.txt", error);
             return true;
         }
 
-        class named_lock final
+        std::string backup_suffix()
         {
-        public:
-            named_lock()
-                : handle_ { CreateMutexW(nullptr, FALSE, L"Local\\SessionBoard-Hooks") }
-            {
-                if (handle_ == nullptr)
-                    throw std::runtime_error { "Cannot create hook lock." };
-                const DWORD wait { WaitForSingleObject(handle_, 2000) };
-                if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED)
-                {
-                    CloseHandle(handle_);
-                    throw std::runtime_error { "Hook lock timed out." };
-                }
-            }
-            ~named_lock()
-            {
-                ReleaseMutex(handle_);
-                CloseHandle(handle_);
-            }
-            named_lock(const named_lock&) = delete;
-            named_lock& operator=(const named_lock&) = delete;
-
-        private:
-            HANDLE handle_ { nullptr };
-        };
-
-        std::wstring backup_suffix()
-        {
-            SYSTEMTIME time {};
-            GetLocalTime(&time);
-            std::array<wchar_t, 64> text {};
-            swprintf_s(text.data(), text.size(), L".session-board-%04u%02u%02u-%02u%02u%02u-%03u.bak", time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond, time.wMilliseconds);
-            return text.data();
+            return ".session-board-" + platform::local_time_stamp() + ".bak";
         }
     } // namespace
 
     std::filesystem::path default_hook_install_directory()
     {
-        PWSTR value { nullptr };
-        if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &value)))
-            throw std::runtime_error { "Cannot locate LocalAppData." };
-        const std::filesystem::path result { std::filesystem::path { value } / L"SessionBoard" / L"bin" };
-        CoTaskMemFree(value);
-        return result;
+        return platform::local_data_directory() / "SessionBoard" / "bin";
     }
 
     std::filesystem::path app_executable()
     {
-        std::array<wchar_t, 32768> module {};
-        const auto count { GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size())) };
-        if (count == 0 || count >= module.size())
-            return {};
-        return std::filesystem::path { module.data() };
+        return platform::executable_path();
     }
 
     bool owned_hook_command(const std::string_view command, const std::string_view provider)
     {
-        const bool ours { command.find("session-board.exe") != std::string_view::npos || command.find("session-board-hook.exe") != std::string_view::npos };
+        // Windows는 `session-board.exe`, macOS는 확장자 없는 `session-board`다. 예전 helper 이름도 우리 것으로 본다.
+        const bool windows { command.find("session-board.exe") != std::string_view::npos || command.find("session-board-hook.exe") != std::string_view::npos };
+        const bool macos { command.find("/session-board\" ") != std::string_view::npos || command.find("/session-board --") != std::string_view::npos };
+        const bool ours { windows || macos };
         return ours && command.ends_with("--provider " + std::string { provider });
     }
 
@@ -244,7 +209,7 @@ namespace session_board {
         bool changed { false };
         for (const auto& spec : hook_specs)
         {
-            const auto desired { hook_group(spec, command) };
+            const auto desired = hook_group(spec, command);
             const auto found { hooks.find(spec.event) };
             if (found != hooks.end() && !found->is_array())
                 throw std::runtime_error { "Unexpected hook event layout." };
@@ -261,13 +226,13 @@ namespace session_board {
             if ((!remove && owned == 1 && exact) || (remove && owned == 0))
                 continue;
 
-            auto groups { nlohmann::ordered_json::array() };
+            auto groups = nlohmann::ordered_json::array();
             if (found != hooks.end())
                 for (auto group : *found)
                 {
                     if (owned_count(group) > 0)
                     {
-                        auto handlers { nlohmann::ordered_json::array() };
+                        auto handlers = nlohmann::ordered_json::array();
                         for (const auto& handler : group["hooks"])
                             if (!owned_handler(handler))
                                 handlers.push_back(handler);
@@ -309,7 +274,7 @@ namespace session_board {
                 result.disabled = true;
                 return result;
             }
-            const named_lock lock {};
+            const platform::named_lock lock { "SessionBoard-Hooks", std::chrono::milliseconds { 2000 } };
             const auto installed { install_directory / hook_executable_name };
             try
             {
@@ -357,12 +322,13 @@ namespace session_board {
             std::filesystem::create_directories(settings_file.parent_path());
             if (before.exists)
             {
-                const std::filesystem::path backup { settings_file.wstring() + backup_suffix() };
-                if (!CopyFileW(settings_file.c_str(), backup.c_str(), TRUE))
+                const std::filesystem::path backup { settings_file.native() + std::filesystem::path { backup_suffix() }.native() };
+                std::error_code copy_error {};
+                if (!std::filesystem::copy_file(settings_file, backup, std::filesystem::copy_options::none, copy_error) || copy_error)
                     throw std::runtime_error { "Cannot back up settings." };
                 result.backup = backup;
             }
-            const std::filesystem::path temporary { settings_file.wstring() + L".session-board." + std::to_wstring(GetCurrentProcessId()) + L".tmp" };
+            const std::filesystem::path temporary { platform::temporary_sibling(settings_file, ".session-board") };
             {
                 std::ofstream file { temporary, std::ios::binary | std::ios::trunc };
                 file.write(output.data(), static_cast<std::streamsize>(output.size()));
@@ -372,7 +338,7 @@ namespace session_board {
             // Claude Code나 사용자가 그 사이에 설정을 바꿨으면 덮어쓰지 않고 다음 실행 때 다시 시도한다.
             if (!(stamp(settings_file) == before))
             {
-                DeleteFileW(temporary.c_str());
+                std::filesystem::remove(temporary, error);
                 result.error = name + " 설정이 동시에 바뀌어 Hook 등록을 다음 실행으로 미뤘습니다.";
                 return result;
             }

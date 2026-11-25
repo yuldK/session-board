@@ -1,12 +1,12 @@
 #include "core/store.h"
 
-#include <shlobj.h>
-#include <windows.h>
+#include "core/platform.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -15,62 +15,46 @@
 
 namespace session_board {
     namespace {
-        class handle final
-        {
-        public:
-            explicit handle(const HANDLE value)
-                : value_ { value }
-            {
-            }
-            ~handle()
-            {
-                if (value_ != nullptr && value_ != INVALID_HANDLE_VALUE)
-                    CloseHandle(value_);
-            }
-            handle(const handle&) = delete;
-            handle& operator=(const handle&) = delete;
-            [[nodiscard]] HANDLE get() const
-            {
-                return value_;
-            }
-
-        private:
-            HANDLE value_ { INVALID_HANDLE_VALUE };
-        };
-
         std::string read_file(const std::filesystem::path& path)
         {
-            const handle file { CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) };
-            if (file.get() == INVALID_HANDLE_VALUE)
+            platform::shared_file file { path };
+            const auto identity { file.identity() };
+            if (!identity.has_value())
                 throw std::runtime_error { "Cannot open snapshot." };
-            LARGE_INTEGER size {};
-            if (!GetFileSizeEx(file.get(), &size) || size.QuadPart < 0 || size.QuadPart > 65'536)
+            if (identity->size > 65'536)
                 throw std::runtime_error { "Snapshot is too large." };
-            std::string text(static_cast<std::size_t>(size.QuadPart), '\0');
-            DWORD read { 0 };
-            if (!ReadFile(file.get(), text.data(), static_cast<DWORD>(text.size()), &read, nullptr) || read != text.size())
+            std::string text(static_cast<std::size_t>(identity->size), '\0');
+            std::size_t read { 0 };
+            while (read < text.size())
+            {
+                const auto count { file.read(text.data() + read, text.size() - read) };
+                if (count == 0)
+                    break;
+                read += count;
+            }
+            if (read != text.size())
                 throw std::runtime_error { "Cannot read snapshot." };
             return text;
         }
 
         void write_atomic(const std::filesystem::path& path, const std::string& text)
         {
-            const std::filesystem::path temporary { path.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp" };
+            const std::filesystem::path temporary { platform::temporary_sibling(path) };
             try
             {
                 {
-                    const handle file { CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr) };
-                    DWORD written { 0 };
-                    if (file.get() == INVALID_HANDLE_VALUE || !WriteFile(file.get(), text.data(), static_cast<DWORD>(text.size()), &written, nullptr) || written != text.size()
-                        || !FlushFileBuffers(file.get()))
+                    std::ofstream file { temporary, std::ios::binary | std::ios::trunc };
+                    file.write(text.data(), static_cast<std::streamsize>(text.size()));
+                    file.flush();
+                    if (!file)
                         throw std::runtime_error { "Cannot write snapshot." };
                 }
-                if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-                    throw std::runtime_error { "Cannot replace snapshot." };
+                platform::replace_file(temporary, path);
             }
             catch (...)
             {
-                DeleteFileW(temporary.c_str());
+                std::error_code ignored {};
+                std::filesystem::remove(temporary, ignored);
                 throw;
             }
         }
@@ -78,12 +62,7 @@ namespace session_board {
 
     std::filesystem::path default_data_directory()
     {
-        PWSTR value { nullptr };
-        if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &value)))
-            throw std::runtime_error { "Cannot locate LocalAppData." };
-        const std::filesystem::path result { std::filesystem::path { value } / L"SessionBoard" / L"sessions" };
-        CoTaskMemFree(value);
-        return result;
+        return platform::local_data_directory() / "SessionBoard" / "sessions";
     }
 
     std::string stable_key(const std::string_view value)
@@ -106,28 +85,13 @@ namespace session_board {
         const auto absolute { std::filesystem::weakly_canonical(directory).u8string() };
         const std::string path_text { absolute.begin(), absolute.end() };
         const std::string mutex_id { stable_key(path_text + key) };
-        const std::wstring mutex_name { L"Local\\SessionBoard-" + std::wstring { mutex_id.begin(), mutex_id.end() } };
-        const handle mutex { CreateMutexW(nullptr, FALSE, mutex_name.c_str()) };
-        if (mutex.get() == nullptr)
-            throw std::runtime_error { "Cannot create session lock." };
-        const DWORD wait { WaitForSingleObject(mutex.get(), 1000) };
-        if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED)
-            throw std::runtime_error { "Session lock timed out." };
-        try
-        {
-            const std::filesystem::path path { directory / (key + ".json") };
-            session_snapshot snapshot {};
-            if (std::filesystem::exists(path))
-                snapshot = parse_snapshot(nlohmann::json::parse(read_file(path)));
-            if (apply_event(snapshot, event))
-                write_atomic(path, serialize_snapshot(snapshot).dump(4) + "\r\n");
-        }
-        catch (...)
-        {
-            ReleaseMutex(mutex.get());
-            throw;
-        }
-        ReleaseMutex(mutex.get());
+        const platform::named_lock lock { "SessionBoard-" + mutex_id, std::chrono::milliseconds { 1000 } };
+        const std::filesystem::path path { directory / (key + ".json") };
+        session_snapshot snapshot {};
+        if (std::filesystem::exists(path))
+            snapshot = parse_snapshot(nlohmann::json::parse(read_file(path)));
+        if (apply_event(snapshot, event))
+            write_atomic(path, serialize_snapshot(snapshot).dump(4) + "\r\n");
     }
 
     load_result load_sessions(const std::filesystem::path& directory)

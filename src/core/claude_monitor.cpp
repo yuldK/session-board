@@ -2,8 +2,7 @@
 
 #include "core/local_record.h"
 
-#include <shlobj.h>
-#include <windows.h>
+#include "core/platform.h"
 
 #include <nlohmann/json.hpp>
 
@@ -119,19 +118,7 @@ namespace session_board {
 
         std::string local_domain()
         {
-            std::array<wchar_t, MAX_COMPUTERNAME_LENGTH + 1> name {};
-            DWORD size { static_cast<DWORD>(name.size()) };
-            if (!GetComputerNameW(name.data(), &size))
-                return {};
-            std::string result { "win32:" };
-            for (DWORD index { 0 }; index < size; ++index)
-            {
-                const wchar_t character { name[index] };
-                if (character > 127)
-                    return {};
-                result += static_cast<char>(character >= L'A' && character <= L'Z' ? character - L'A' + L'a' : character);
-            }
-            return result;
+            return platform::process_domain();
         }
 
         struct tracked_file
@@ -170,7 +157,7 @@ namespace session_board {
                 return std::nullopt;
             std::ifstream input { path, std::ios::binary };
             const std::string text { std::istreambuf_iterator<char> { input }, std::istreambuf_iterator<char> {} };
-            auto value { nlohmann::json::parse(text, nullptr, false) };
+            auto value = nlohmann::json::parse(text, nullptr, false);
             if (value.is_discarded())
                 return std::nullopt;
             return value;
@@ -249,7 +236,7 @@ namespace session_board {
                     continue;
                 std::ifstream input { entry.path(), std::ios::binary };
                 const std::string text { std::istreambuf_iterator<char> { input }, std::istreambuf_iterator<char> {} };
-                const auto value { nlohmann::json::parse(text, nullptr, false) };
+                const auto value = nlohmann::json::parse(text, nullptr, false);
                 if (value.is_discarded())
                     continue;
                 if (auto runtime { parse_claude_runtime(value) }; runtime.has_value() && claude_process_alive(*runtime))
@@ -512,7 +499,7 @@ namespace session_board {
         const auto cwd { text_field(record, "cwd", 4096) };
         if (!cwd.empty())
             snapshot_.cwd = cwd;
-        const nlohmann::json empty_content { nlohmann::json::array() };
+        const nlohmann::json empty_content = nlohmann::json::array();
         const auto& content { message.contains("content") ? message["content"] : empty_content };
 
         if (type == "user")
@@ -678,16 +665,10 @@ namespace session_board {
 
     std::filesystem::path default_claude_directory()
     {
-        std::array<wchar_t, 32768> value {};
-        const auto count { GetEnvironmentVariableW(L"CLAUDE_CONFIG_DIR", value.data(), static_cast<DWORD>(value.size())) };
-        if (count > 0 && count < value.size())
-            return value.data();
-        PWSTR profile { nullptr };
-        if (FAILED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile)))
-            return {};
-        const auto result { std::filesystem::path { profile } / L".claude" };
-        CoTaskMemFree(profile);
-        return result;
+        if (auto value { platform::environment_path("CLAUDE_CONFIG_DIR") }; value.has_value())
+            return std::move(*value);
+        const auto home { platform::home_directory() };
+        return home.empty() ? std::filesystem::path {} : home / ".claude";
     }
 
     std::optional<claude_runtime> parse_claude_runtime(const nlohmann::json& input)
@@ -700,7 +681,8 @@ namespace session_board {
         if (pid <= 0 || pid > 0xffffffffll || result.session_id.empty() || result.session_id.size() > 512)
             return std::nullopt;
         result.pid = static_cast<std::uint32_t>(pid);
-        // 프로세스 생성 시각(FILETIME)이다. 버전에 따라 이름이 다를 수 있다.
+        // 프로세스 생성 시각이다. 버전에 따라 이름이 다를 수 있다.
+        //  - Windows는 FILETIME 수, macOS는 `ps -o lstart`의 UTC 글이다 (platform::parse_process_start).
         for (const char* key : { "procStart", "procStartFt" })
         {
             const auto found { input.find(key) };
@@ -709,13 +691,7 @@ namespace session_board {
             if (found->is_number_unsigned() || found->is_number_integer())
                 result.process_start = found->get<std::uint64_t>();
             else if (found->is_string())
-                try
-                {
-                    result.process_start = std::stoull(found->get<std::string>());
-                }
-                catch (...)
-                {
-                }
+                result.process_start = platform::parse_process_start(found->get_ref<const std::string&>());
             if (result.process_start != 0)
                 break;
         }
@@ -785,18 +761,8 @@ namespace session_board {
         // 등록 파일의 존재만으로는 열린 세션이 아니다. PID 재사용을 생성 시각으로 거른다.
         if (runtime.process_start == 0 || (!runtime.domain.empty() && runtime.domain != local_domain()))
             return false;
-        const HANDLE process { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, runtime.pid) };
-        if (process == nullptr)
-            return false;
-        FILETIME created {};
-        FILETIME exited {};
-        FILETIME kernel {};
-        FILETIME user {};
-        DWORD code { 0 };
-        const bool running { GetProcessTimes(process, &created, &exited, &kernel, &user) && GetExitCodeProcess(process, &code) && code == STILL_ACTIVE };
-        const bool alive { running && ULARGE_INTEGER { created.dwLowDateTime, created.dwHighDateTime }.QuadPart == runtime.process_start };
-        CloseHandle(process);
-        return alive;
+        const auto started { platform::process_start_time(runtime.pid) };
+        return started.has_value() && *started == runtime.process_start;
     }
 
     void apply_claude_runtime(session_snapshot& snapshot, const claude_runtime& runtime)

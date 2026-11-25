@@ -2,8 +2,7 @@
 
 #include "core/local_record.h"
 
-#include <shlobj.h>
-#include <windows.h>
+#include "core/platform.h"
 
 #include <nlohmann/json.hpp>
 
@@ -54,7 +53,7 @@ namespace session_board {
             std::string value { found->get<std::string>() };
             if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
             {
-                const auto inner { nlohmann::json::parse(value, nullptr, false) };
+                const auto inner = nlohmann::json::parse(value, nullptr, false);
                 if (inner.is_string())
                     value = inner.get<std::string>();
             }
@@ -275,7 +274,7 @@ namespace session_board {
                 if (entry.path().extension() != L".json")
                     continue;
                 const auto text { small_text(entry.path()) };
-                const auto value { text.has_value() ? nlohmann::json::parse(*text, nullptr, false) : nlohmann::json {} };
+                const auto value = text.has_value() ? nlohmann::json::parse(*text, nullptr, false) : nlohmann::json {};
                 for (auto& root : parse_antigravity_project_roots(value))
                     if (std::ranges::find(result, root) == result.end() && result.size() < 256)
                         result.push_back(std::move(root));
@@ -692,12 +691,8 @@ namespace session_board {
 
     std::filesystem::path default_antigravity_directory()
     {
-        PWSTR profile { nullptr };
-        if (FAILED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile)))
-            return {};
-        const auto result { std::filesystem::path { profile } / L".gemini" };
-        CoTaskMemFree(profile);
-        return result;
+        const auto home { platform::home_directory() };
+        return home.empty() ? std::filesystem::path {} : home / ".gemini";
     }
 
     void merge_antigravity_sessions(std::vector<session_snapshot>& sessions, const std::vector<session_snapshot>& observed)

@@ -1,6 +1,6 @@
 # Session Board
 
-Claude Code·Codex·Google Antigravity의 로컬 Hook 이벤트와 세션 기록을 모아 보는 Windows C++20/luil 앱입니다.
+Claude Code·Codex·Google Antigravity의 로컬 Hook 이벤트와 세션 기록을 모아 보는 Windows·macOS C++20/luil 앱입니다. macOS에서의 차이는 [macOS](#macos)에 모았습니다.
 
 현재 포함된 기능:
 
@@ -66,7 +66,43 @@ cmake --preset vs2026 -DLUIL_SKIA_ROOT=<Skia 패키지 폴더>
 
 초기 luil 빌드는 오래 걸릴 수 있습니다. CPU 렌더러, 정적 CRT를 사용하고 WebView와 Direct3D는 비활성화했습니다.
 Hook도 같은 실행 파일이 처리하지만 `--hook` 실행은 창과 luil 화면을 만들지 않고 이벤트 하나만 저장합니다. 기본 설정에는 별도 서비스나 웹 런타임이 필요 없습니다.
-서브모듈은 luil 커밋 `c0cb108`(캡션의 위·아래 배치, 창 배치와 frame을 한 합성에 내는 레이어드 표시 포함)에 고정했습니다.
+서브모듈은 luil 커밋 `21672d5`(macOS AppKit host 포함)에 고정했습니다.
+
+## macOS
+
+필요 환경: Apple Silicon Mac(arm64), macOS 11 이상, Xcode, CMake 4.2 이상, Ninja, PowerShell 7(Skia 패키지를 받을 때만).
+
+```sh
+git submodule update --init third_party/luil
+git -C third_party/luil submodule update --init third_party/nlohmann_json
+pwsh -Command "& ./third_party/luil/scripts/fetch_skia.ps1 -Target mac-arm64 -Configuration Debug,Release"
+cmake --preset macos-arm64
+cmake --build --preset macos-arm64-release
+ctest --preset macos-arm64-release
+open build/macos-arm64/bin/Release/session-board.app
+```
+
+이미 받아 둔 Skia 패키지(`mac-arm64`)가 있으면 `cmake --preset macos-arm64 -DLUIL_SKIA_ROOT=<패키지 폴더>`로 가리킵니다.
+결과는 ad-hoc 서명한 앱 번들 `session-board.app`입니다(배포용 서명·공증은 아님). `cmake --install build/macos-arm64 --config Release`는 번들을 `bin/`에 복사합니다.
+CTest는 core 테스트 넷과, 번들의 실행 파일을 Hook으로 불러 이벤트 하나를 저장하는 `session_board_hook_smoke`를 돌립니다. PowerShell 통합·UIA 검사는 Windows 전용입니다.
+
+데이터와 Hook은 Windows와 같은 규칙으로 다음 자리를 씁니다.
+
+| 항목 | Windows | macOS |
+| --- | --- | --- |
+| 세션·자리·외양 | `%LOCALAPPDATA%/SessionBoard` | `~/Library/Application Support/SessionBoard` |
+| Hook용 사본 | `…/SessionBoard/bin/session-board.exe` | `…/SessionBoard/bin/session-board` (번들의 실행 파일을 복사) |
+| Claude·Codex·Antigravity 홈 | `%USERPROFILE%/.claude` 등 | `~/.claude`, `~/.codex`, `~/.gemini` (`CLAUDE_CONFIG_DIR`·`CODEX_HOME`도 따른다) |
+| Claude 데스크톱 세션 기록 | `%APPDATA%/Claude/claude-code-sessions` 등 | `~/Library/Application Support/Claude/claude-code-sessions` |
+
+macOS에서 달라지는 점:
+
+- 위젯은 Dock과 앱 전환기에 서지 않습니다. 알림 영역 아이콘 대신 **메뉴 막대 항목**이 있고, 누르면 위젯 숨기기·보이기, 상세 화면, 오픈 소스 라이선스, 종료 메뉴가 열립니다.
+- 위젯은 항상 위(떠 있는 창 층)에 뜨는 테두리 없는 둥근 창이고, `흐림`·`Acrylic`은 시스템 흐림 재질(`NSVisualEffectView`)입니다. 머릿줄의 단추·상태 표식이 아닌 자리를 끌어 옮기고, 가장자리를 끌어 크기를 바꿉니다.
+- 전체 화면 앱은 macOS에서 따로 된 공간(Space)입니다. `전체 화면 앱이 뜨면 숨기기`를 켜면 위젯이 지금 공간에만 서서 전체 화면 앱 위에 나타나지 않고, 끄면 모든 공간과 전체 화면 앱 위에 함께 섭니다.
+- `세션 창으로 이동`은 Hook이 기록한 앱(Terminal·iTerm2·VS Code·Claude 데스크톱 등)을 앞으로 가져옵니다. 다른 앱의 창 하나를 고르는 공개 API가 없어 그 앱의 어느 창이 앞에 설지는 그 앱이 정합니다. 데스크톱 앱 세션은 Windows처럼 `claude://`·`codex://` 주소로 엽니다.
+- 상세 창의 제목 막대는 시스템의 것이라 밝기·새로 고침·라이선스 단추를 본문 위 줄에 둡니다.
+- 위젯 옆에 뜨는 세부 정보 팝업과 접힌 위젯 밖으로 나가는 알림·판은 아직 위젯 창 안에 그려집니다. luil의 macOS host가 팝업을 창 밖에 띄우지 못해서이며, 창 밖이 필요한 세부 정보 팝업은 나타나지 않습니다.
 
 ## 실행과 데모
 

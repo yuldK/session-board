@@ -49,7 +49,7 @@ namespace session_board {
             // PowerShell 파이프가 보내는 UTF-8 BOM도 받는다.
             if (text.starts_with("\xef\xbb\xbf"))
                 text.erase(0, 3);
-            const auto payload { nlohmann::json::parse(text) };
+            const auto payload = nlohmann::json::parse(text);
             auto event { normalized ? std::optional { parse_event(payload) } : provider == u8"claude" ? claude_event(payload) : codex_event(payload) };
             if (event.has_value())
             {

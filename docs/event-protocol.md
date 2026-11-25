@@ -66,7 +66,7 @@ $event | ConvertTo-Json -Compress | & './session-board.exe' --hook --normalized
 | `tool_name` | 아니요 | 도구 이름, 최대 128 bytes |
 | `summary` | 아니요 | 활동 설명, 최대 360 bytes |
 | `source` | 아니요 | 시작/재개 원인, 최대 32 bytes |
-| `host_window` | 아니요 | 세션이 열린 최상위 창의 핸들(양의 정수). 없으면 생략. 숫자가 아니면 무시한다 |
+| `host_window` | 아니요 | 세션이 열린 최상위 창의 핸들(양의 정수). macOS는 그 앱의 프로세스 ID다. 없으면 생략. 숫자가 아니면 무시한다 |
 | `host_process_id` | 아니요 | `host_window`를 가진 프로세스 ID. 창 핸들이 재사용돼도 다른 창으로 옮기지 않도록 함께 저장한다 |
 | `child_id` | 아니요 | 있으면 이 이벤트는 부모가 아닌 그 하위 에이전트·백그라운드 작업에 적용한다. 최대 512 bytes |
 | `child_type` | 아니요 | `agent`(기본) 또는 `background_command` |

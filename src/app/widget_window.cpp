@@ -128,6 +128,8 @@ namespace session_board {
         }
     } // namespace
 
+    widget_window::widget_window() = default;
+
     widget_window::~widget_window()
     {
         unwatch_fullscreen();
@@ -137,6 +139,7 @@ namespace session_board {
 
     bool widget_window::attach(const bool keep_size, const bool header_bottom, const header_placement placement
         , std::function<void()> layout_changed, std::function<bool()> dark, std::function<void(bool)> fullscreen_changed
+        , const native_window, const luil::win32::window_placement*
     )
     {
         EnumThreadWindows(GetCurrentThreadId(), find_main_window, reinterpret_cast<LPARAM>(&window_));
@@ -409,7 +412,28 @@ namespace session_board {
         return pinned_ && IsWindowVisible(window_) != FALSE && (GetWindowLongPtrW(window_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
     }
 
-    HWND widget_window::handle() const noexcept
+    void widget_window::toggle_visible()
+    {
+        if (visible())
+        {
+            ShowWindow(window_, SW_HIDE);
+            return;
+        }
+        show();
+    }
+
+    void widget_window::show()
+    {
+        ShowWindow(window_, IsIconic(window_) != FALSE ? SW_RESTORE : SW_SHOWNA);
+        SetForegroundWindow(window_);
+    }
+
+    bool widget_window::visible() const noexcept
+    {
+        return window_ != nullptr && IsWindowVisible(window_) != FALSE && IsIconic(window_) == FALSE;
+    }
+
+    native_window widget_window::handle() const noexcept
     {
         return window_;
     }
@@ -429,9 +453,10 @@ namespace session_board {
         return placement_;
     }
 
-    RECT widget_window::bounds() const noexcept
+    widget_pixel_size widget_window::pixel_size() const noexcept
     {
-        return bounds_;
+        const float scale { window_ != nullptr ? static_cast<float>(GetDpiForWindow(window_)) / 96.0f : 1.0f };
+        return { static_cast<float>(bounds_.right - bounds_.left), static_cast<float>(bounds_.bottom - bounds_.top), scale };
     }
 
     int widget_window::notification_room() const noexcept

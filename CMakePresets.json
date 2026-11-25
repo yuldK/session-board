@@ -7,6 +7,11 @@
             "architecture": "x64",
             "binaryDir": "${sourceDir}/build/${presetName}",
             "installDir": "${sourceDir}/bin",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
             "cacheVariables": {
                 "CMAKE_INSTALL_PREFIX": "${sourceDir}/bin",
                 "CMAKE_SYSTEM_VERSION": "10.0.22621.0",
@@ -22,16 +27,39 @@
             "name": "vs2022",
             "inherits": "windows-base",
             "generator": "Visual Studio 17 2022"
+        },
+        {
+            "name": "macos-arm64",
+            "displayName": "macOS arm64 app bundle and tests",
+            "description": "Needs Xcode and Ninja. Skia comes from third_party/luil/third_party/skia-prep-mac-arm64 unless LUIL_SKIA_ROOT is set.",
+            "generator": "Ninja Multi-Config",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "installDir": "${sourceDir}/bin",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Darwin"
+            },
+            "cacheVariables": {
+                "CMAKE_INSTALL_PREFIX": "${sourceDir}/bin",
+                "CMAKE_OSX_ARCHITECTURES": "arm64",
+                "CMAKE_OSX_DEPLOYMENT_TARGET": "11.0",
+                "CMAKE_CONFIGURATION_TYPES": "Debug;Release"
+            }
         }
     ],
     "buildPresets": [
         { "name": "vs2026-release", "configurePreset": "vs2026", "configuration": "Release" },
         { "name": "vs2026-debug", "configurePreset": "vs2026", "configuration": "Debug" },
         { "name": "vs2022-release", "configurePreset": "vs2022", "configuration": "Release" },
-        { "name": "vs2022-debug", "configurePreset": "vs2022", "configuration": "Debug" }
+        { "name": "vs2022-debug", "configurePreset": "vs2022", "configuration": "Debug" },
+        { "name": "macos-arm64-release", "configurePreset": "macos-arm64", "configuration": "Release" },
+        { "name": "macos-arm64-debug", "configurePreset": "macos-arm64", "configuration": "Debug" }
     ],
     "testPresets": [
         { "name": "vs2026-release", "configurePreset": "vs2026", "configuration": "Release", "output": { "outputOnFailure": true } },
-        { "name": "vs2022-release", "configurePreset": "vs2022", "configuration": "Release", "output": { "outputOnFailure": true } }
+        { "name": "vs2022-release", "configurePreset": "vs2022", "configuration": "Release", "output": { "outputOnFailure": true } },
+        { "name": "macos-arm64-release", "configurePreset": "macos-arm64", "configuration": "Release", "output": { "outputOnFailure": true } },
+        { "name": "macos-arm64-debug", "configurePreset": "macos-arm64", "configuration": "Debug", "output": { "outputOnFailure": true } }
     ]
 }

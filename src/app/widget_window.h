@@ -1,13 +1,17 @@
 #pragma once
 
 #include "core/widget_layout.h"
+#include "luil/luil.h"
 
+#ifdef _WIN32
 #include <windows.h>
 
 #include <commctrl.h>
+#endif
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 
 namespace session_board {
     inline constexpr std::uint32_t toggle_collapse_command { 2 };
@@ -44,6 +48,21 @@ namespace session_board {
         blur,
     };
 
+#ifdef _WIN32
+    using native_window = HWND;
+#else
+    // macOS의 `NSWindow*`다 (ARC가 쥐지 않은 맨 포인터).
+    using native_window = void*;
+#endif
+
+    // 창 client의 물리 픽셀 크기와 배율이다. 머릿줄을 옮긴 뒤 다시 알릴 metrics다.
+    struct widget_pixel_size
+    {
+        float width { 0.0f };
+        float height { 0.0f };
+        float scale { 1.0f };
+    };
+
     // 진하기가 100%로 보이는 값이다. 표시는 백분율로 반올림하므로 판정도 같은 눈금을 쓴다.
     [[nodiscard]] inline bool fully_opaque(const float opacity) noexcept
     {
@@ -52,10 +71,13 @@ namespace session_board {
 
     // 주 창을 위젯으로 쓴다: 테두리·작업 표시줄 없이 항상 위에 뜨고, 그림의 투명도대로 뒤가 비친다.
     // 상세 화면은 따로 뜨는 독립 창이라 이 창은 위젯 모양에서 바뀌지 않는다.
+    //  - Windows(widget_window.cpp)는 luil 창을 subclass해 DWM 합성·창 배치를 고친다.
+    //  - macOS(widget_window_macos.mm)는 luil이 건넨 NSWindow를 테두리 없는 떠 있는 창으로 바꾸고, 끌기·크기·흐림을 직접 맡는다.
+    //    길이는 화면 점(point) 단위로 셈하고 알릴 때 배율을 곱해 물리 픽셀로 낸다.
     class widget_window final
     {
     public:
-        widget_window() = default;
+        widget_window();
         ~widget_window();
         widget_window(const widget_window&) = delete;
         widget_window& operator=(const widget_window&) = delete;
@@ -63,8 +85,10 @@ namespace session_board {
         // `dark`는 지금 앱 테마가 어두운가다. acrylic 색 막을 명암에 맞춘다.
         //  - 머릿줄 위치를 위·아래로 정해 두었으면 저장한 방향보다 그것을 따른다.
         //  - `fullscreen_changed`는 전체 화면 앱에 가려 숨었는가가 바뀔 때 부른다. 참이면 숨었다.
+        //  - macOS는 luil이 창 자리를 되살리지 않으므로 `placement`(저장한 자리)를 여기서 맞춘다. Windows는 luil이 이미 세웠다.
         [[nodiscard]] bool attach(bool keep_size, bool header_bottom, header_placement placement
             , std::function<void()> layout_changed, std::function<bool()> dark, std::function<void(bool)> fullscreen_changed
+            , native_window window = nullptr, const luil::win32::window_placement* restored = nullptr
         );
         void set_backdrop(widget_backdrop backdrop);
         // 위젯이 있는 모니터를 통째로 덮는 앱이 앞에 오면 위젯을 숨길지다. 창을 붙이기 전에는 값만 둔다.
@@ -77,12 +101,16 @@ namespace session_board {
         // 창 사각형은 그대로 두고 머릿줄을 정한 끝으로 옮긴다. 자동이면 지금 방향에서 다시 맞춘다.
         void set_header_placement(header_placement placement);
         void toggle_pin();
-        [[nodiscard]] HWND handle() const noexcept;
+        // 위젯을 숨기거나 보인다 (알림 영역·메뉴 막대 항목). 보일 때 앞으로 세운다.
+        void toggle_visible();
+        void show();
+        [[nodiscard]] bool visible() const noexcept;
+        [[nodiscard]] native_window handle() const noexcept;
         [[nodiscard]] bool collapsed() const noexcept;
         [[nodiscard]] bool header_bottom() const noexcept;
         [[nodiscard]] header_placement placement() const noexcept;
-        // 마지막으로 맞춘 창 사각형이다. luil이 크기 변경을 새 frame과 함께 내려고 미루는 동안에도 그 목표 자리다.
-        [[nodiscard]] RECT bounds() const noexcept;
+        // 마지막으로 맞춘 창 크기다. luil이 크기 변경을 새 frame과 함께 내려고 미루는 동안에도 그 목표 크기다.
+        [[nodiscard]] widget_pixel_size pixel_size() const noexcept;
         [[nodiscard]] int notification_room() const noexcept;
         // 창 왼쪽·오른쪽으로 작업 영역 끝까지 남은 폭(물리 픽셀)이다. 세부 정보 팝업을 띄울 쪽을 고른다.
         [[nodiscard]] int side_room(bool left) const noexcept;
@@ -92,8 +120,18 @@ namespace session_board {
         [[nodiscard]] bool hide_on_fullscreen() const noexcept;
         [[nodiscard]] widget_backdrop backdrop() const noexcept;
         [[nodiscard]] float opacity() const noexcept;
+#ifndef _WIN32
+        // 창 안 물리 픽셀 자리가 머릿줄의 caption client(단추·상태 표식)인가다. 아니면 머릿줄의 그 자리를 눌러 창을 끈다.
+        //  - macOS host는 비클라이언트 판정이 없어 끌기 띠를 이 창이 가른다. 게시된 tree의 hit test로 답한다.
+        void set_hit_test(std::function<bool(float x, float y)> interactive);
+        // 앱 테마가 바뀌었으면 흐림 재질의 명암을 다시 맞춘다. 새 frame마다 UI thread에서 부른다.
+        void sync_theme();
+        // 지금 창 사각형을 luil의 창 배치 단위(점에 주 화면 배율을 곱한 픽셀, 왼쪽 위 원점)로 낸다. 저장할 자리다.
+        [[nodiscard]] luil::win32::window_placement current_placement() const;
+#endif
 
     private:
+#ifdef _WIN32
         // luil이 창 상태가 바뀔 때 DWM 테두리를 자기 값으로 되돌리므로 그 뒤에 다시 건다.
         void apply_composition();
         // 머릿줄 화면 좌표를 두고 작업 영역 안에 창을 맞춘다. 높이는 접기 전 높이다.
@@ -133,5 +171,31 @@ namespace session_board {
         std::function<bool()> dark_ {};
         // acrylic 색 막을 건 명암이다. 테마가 바뀌면 다시 건다.
         bool tinted_dark_ { true };
+#else
+        // 머릿줄을 눌렀으면 창을 끌고 참이다. `event`는 그 누름의 `NSEvent*`다.
+        [[nodiscard]] bool drag_header(void* event);
+        // 머릿줄 화면 자리(점, 아래로 느는 좌표)를 두고 작업 영역 안에 창을 맞춘다. 높이는 접기 전 높이다.
+        void place(double x, double header_y, double width, double height);
+        // 지금 창 사각형을 다시 맞춘다 (사용자가 크기를 바꿨거나 화면 배치가 바뀌었다).
+        void refit();
+        void apply_level();
+        void apply_spaces();
+        void apply_composition();
+        // NSWindow·흐림 view·이벤트 감시를 든다 (Objective-C 객체라 .mm에만 정의한다).
+        struct native_state;
+        std::unique_ptr<native_state> native_ {};
+        bool collapsed_ { false };
+        bool pinned_ { true };
+        bool hide_on_fullscreen_ { true };
+        widget_backdrop backdrop_ { widget_backdrop::acrylic };
+        float opacity_ { widget_default_opacity };
+        // 접기 전 높이(점)다.
+        double expanded_height_ { widget_height };
+        bool header_bottom_ { false };
+        header_placement placement_ { header_placement::automatic };
+        std::function<void()> layout_changed_ {};
+        std::function<bool()> dark_ {};
+        bool tinted_dark_ { true };
+#endif
     };
 } // namespace session_board

@@ -71,13 +71,13 @@ namespace session_board {
                 }
             if ((!remove && owned == 1 && exact) || (remove && owned == 0))
                 continue;
-            auto groups { nlohmann::ordered_json::array() };
+            auto groups = nlohmann::ordered_json::array();
             if (found != hooks.end())
                 for (auto group : *found)
                 {
                     if (owned_count(group) > 0)
                     {
-                        auto handlers { nlohmann::ordered_json::array() };
+                        auto handlers = nlohmann::ordered_json::array();
                         for (const auto& item : group["hooks"])
                             if (!owned_handler(item))
                                 handlers.push_back(item);

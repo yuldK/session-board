@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/platform.h"
+
 #include <nlohmann/json_fwd.hpp>
 
 #include <array>
@@ -32,7 +34,7 @@ namespace session_board {
     private:
         std::size_t maximum_line_ { 0 };
         std::uint64_t position_ { 0 };
-        std::array<unsigned long, 3> identity_ {};
+        platform::file_identity identity_ {};
         bool has_identity_ { false };
         std::string partial_ {};
         bool dropping_ { false };

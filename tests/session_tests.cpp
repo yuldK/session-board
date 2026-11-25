@@ -5,7 +5,7 @@
 #include "core/store.h"
 #include "core/widget_layout.h"
 
-#include <windows.h>
+#include "test_support.h"
 
 #include <nlohmann/json.hpp>
 
@@ -411,7 +411,7 @@ namespace session_board {
             const auto normalized { codex_event(raw) };
             require(normalized.has_value() && normalized->provider == "codex" && normalized->event == "turn_started", "Codex adapter failed.");
             require(normalized->title.find('\n') == std::string::npos, "Multiline title leaked.");
-            auto subagent { raw };
+            auto subagent = raw;
             subagent["agent_id"] = "child";
             require(!codex_event(subagent).has_value(), "Subagent mutated parent.");
             require(!codex_event({ { "hook_event_name", "Unknown" } }).has_value(), "Unknown hook accepted.");
@@ -562,7 +562,7 @@ namespace session_board {
 
             const auto restored { parse_snapshot(serialize_snapshot(snapshot)) };
             require(restored.children.size() == 2 && restored.children[1].kind == child_kind::background_command && restored.children[0].title == "신호 조사", "Children not stored.");
-            auto legacy { serialize_snapshot(snapshot) };
+            auto legacy = serialize_snapshot(snapshot);
             legacy.erase("children");
             require(parse_snapshot(legacy).children.empty(), "Snapshot without children rejected.");
 
@@ -614,11 +614,7 @@ namespace session_board {
 
         nlohmann::json record(const std::string& type, nlohmann::json payload)
         {
-            SYSTEMTIME now {};
-            GetSystemTime(&now);
-            std::array<char, 64> timestamp {};
-            std::snprintf(timestamp.data(), timestamp.size(), "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
-            return { { "timestamp", timestamp.data() }, { "type", type }, { "payload", std::move(payload) } };
+            return { { "timestamp", test::iso_now() }, { "type", type }, { "payload", std::move(payload) } };
         }
 
         void codex_observation_parser()
@@ -701,12 +697,8 @@ namespace session_board {
             const auto lock_file { locks / (id + ".lock") };
             std::ofstream { lock_file }.close();
             require(!codex_writer_active(lock_file), "Stale lock file was considered active.");
-            const auto close_handle { [](void* handle) { CloseHandle(handle); } };
-            std::unique_ptr<void, decltype(close_handle)> handle { CreateFileW(
-                lock_file.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) };
-            require(handle.get() != INVALID_HANDLE_VALUE, "Cannot open fixture lock.");
-            OVERLAPPED overlap {};
-            require(LockFileEx(handle.get(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlap) != FALSE, "Cannot hold fixture writer lock.");
+            test::held_lock handle { lock_file };
+            require(handle.held(), "Cannot hold fixture writer lock.");
             require(codex_writer_active(lock_file), "Held writer lock not detected.");
             {
                 std::ofstream file { path, std::ios::binary };
@@ -736,7 +728,7 @@ namespace session_board {
             require(monitor.snapshot().sessions.front().status == session_status::running, "Partial JSON record was applied prematurely.");
             std::ofstream { path, std::ios::binary | std::ios::app } << '\n';
             require(wait([](const auto& session) { return session.turn_closed && session.summary == "수집 완료"; }), "Appended completion not collected.");
-            UnlockFileEx(handle.get(), 0, 1, 0, &overlap);
+            handle.release();
             require(wait([](const auto& session) { return !session.runtime_loaded && session.turn_closed; }), "Released writer lock remained loaded.");
         }
 
@@ -774,7 +766,7 @@ namespace session_board {
 
 int main()
 {
-    const auto directory { std::filesystem::temp_directory_path() / (L"session-board-test-" + std::to_wstring(GetCurrentProcessId())) };
+    const auto directory { session_board::test::temporary_directory("session-board-test") };
     try
     {
         session_board::questions();

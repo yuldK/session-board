@@ -2,8 +2,7 @@
 
 #include "core/local_record.h"
 
-#include <shlobj.h>
-#include <windows.h>
+#include "core/platform.h"
 
 #include <nlohmann/json.hpp>
 
@@ -91,7 +90,7 @@ namespace session_board {
             {
                 if (line.size() > maximum_line)
                     continue;
-                const auto value { nlohmann::json::parse(line, nullptr, false) };
+                const auto value = nlohmann::json::parse(line, nullptr, false);
                 if (value.is_object())
                     result[text_field(value, "id", 512)] = text_field(value, "thread_name", 180);
             }
@@ -293,16 +292,10 @@ namespace session_board {
 
     std::filesystem::path default_codex_directory()
     {
-        std::array<wchar_t, 32768> value {};
-        const auto count { GetEnvironmentVariableW(L"CODEX_HOME", value.data(), static_cast<DWORD>(value.size())) };
-        if (count > 0 && count < value.size())
-            return value.data();
-        PWSTR profile { nullptr };
-        if (FAILED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile)))
-            return {};
-        const auto result { std::filesystem::path { profile } / L".codex" };
-        CoTaskMemFree(profile);
-        return result;
+        if (auto value { platform::environment_path("CODEX_HOME") }; value.has_value())
+            return std::move(*value);
+        const auto home { platform::home_directory() };
+        return home.empty() ? std::filesystem::path {} : home / ".codex";
     }
 
     bool codex_writer_active(const std::filesystem::path& lock_file)

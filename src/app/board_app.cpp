@@ -1,8 +1,11 @@
 #include "app/board_app.h"
 
 #include "core/host_window.h"
+#include "core/platform.h"
 #include "luil/generated/codicons.h"
+#ifdef _WIN32
 #include "win32/resource_ids.h"
+#endif
 
 #include "include/core/SkBlendMode.h"
 #include "include/core/SkCanvas.h"
@@ -17,15 +20,22 @@
 
 #include <nlohmann/json.hpp>
 
+#ifdef _WIN32
 #include <shellapi.h>
+#else
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace session_board {
@@ -34,8 +44,16 @@ namespace session_board {
         constexpr auto kind_label { luil::application_element_kind(1) };
         constexpr auto kind_button { luil::application_element_kind(2) };
         constexpr auto kind_badge { luil::application_element_kind(3) };
+        // 작업 폴더 단추의 안내다. 폴더를 여는 파일 관리자의 이름이 플랫폼마다 다르다.
+#ifdef _WIN32
+        constexpr std::u8string_view open_folder_tooltip { u8"탐색기에서 작업 폴더를 엽니다" };
+#else
+        constexpr std::u8string_view open_folder_tooltip { u8"Finder에서 작업 폴더를 엽니다" };
+#endif
         // 상세 화면의 치수다 (논리 픽셀). 행과 머리글은 luil의 목록 치수를 따른다.
         constexpr float toolbar_height { 48.0f };
+        // 시스템 제목 막대를 쓰는 플랫폼에서 caption 앱 단추를 세우는 줄의 높이다.
+        constexpr float caption_commands_height { 36.0f };
         constexpr float status_bar_height { 24.0f };
         constexpr float group_header_height { 28.0f };
         constexpr float session_row_height { 48.0f };
@@ -449,19 +467,21 @@ namespace session_board {
             return text;
         }
 
-        // 앱 UI 명령의 인자로 싣는 수다. 같은 프로세스 안에서만 오가므로 짧은 십진 표기면 된다.
+        // 앱 UI 명령의 인자로 싣는 수다. 같은 프로세스 안에서만 오가므로 float의 비트 모양을 정수 글로 싣는다.
+        //  - 실수용 to_chars·from_chars는 macOS 13.3·26부터라 최소 판(11)에서 쓸 수 없다. 정수 변환은 어디서나 있고 값이 정확히 돌아온다.
         std::u8string number_text(const float value)
         {
-            std::array<char, 32> buffer {};
-            const auto [end, error] { std::to_chars(buffer.data(), buffer.data() + buffer.size(), value) };
+            std::array<char, 16> buffer {};
+            const auto [end, error] { std::to_chars(buffer.data(), buffer.data() + buffer.size(), std::bit_cast<std::uint32_t>(value)) };
             return error == std::errc {} ? u8(std::string_view { buffer.data(), end }) : std::u8string { u8"0" };
         }
 
         std::optional<float> parse_number(const std::u8string_view text)
         {
-            float value { 0.0f };
+            std::uint32_t bits { 0 };
             const auto* const first { reinterpret_cast<const char*>(text.data()) };
-            const auto [end, error] { std::from_chars(first, first + text.size(), value) };
+            const auto [end, error] { std::from_chars(first, first + text.size(), bits) };
+            const float value { std::bit_cast<float>(bits) };
             if (error != std::errc {} || end != first + text.size() || !std::isfinite(value))
                 return std::nullopt;
             return value;
@@ -528,10 +548,20 @@ namespace session_board {
         // OS 앱 모드가 어두운가다. 시스템 테마를 고른 동안 상세 창의 밝기 단추가 지금 보이는 반대쪽을 고르는 데 쓴다.
         bool system_dark()
         {
+#ifdef _WIN32
             DWORD value { 1 };
             DWORD size { sizeof(value) };
             const auto result { RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &size) };
             return result == ERROR_SUCCESS && value == 0;
+#else
+            // 전역 기본값의 AppleInterfaceStyle이 "Dark"면 어두운 모양이다. 밝은 모양에서는 키가 없다.
+            const CFPropertyListRef value { CFPreferencesCopyAppValue(CFSTR("AppleInterfaceStyle"), kCFPreferencesAnyApplication) };
+            if (value == nullptr)
+                return false;
+            const bool dark { CFGetTypeID(value) == CFStringGetTypeID() && CFStringCompare(static_cast<CFStringRef>(value), CFSTR("Dark"), kCFCompareCaseInsensitive) == kCFCompareEqualTo };
+            CFRelease(value);
+            return dark;
+#endif
         }
 
         // 외양 파일에 적는 배경 이름이다. 예전 파일의 "blur"는 Acrylic이었으므로 색 없는 흐림은 "blur-plain"이다.
@@ -564,14 +594,14 @@ namespace session_board {
             try
             {
                 std::filesystem::create_directories(file.parent_path());
-                const std::filesystem::path temporary { file.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp" };
+                const std::filesystem::path temporary { platform::temporary_sibling(file) };
                 {
                     std::ofstream output { temporary, std::ios::binary | std::ios::trunc };
                     output << value.dump();
                     if (!output)
                         return;
                 }
-                MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
+                platform::replace_file(temporary, file);
             }
             catch (...)
             {
@@ -1171,7 +1201,7 @@ namespace session_board {
                 const luil::text_button_config open_config { .text = u8"폴더 열기", .glyph = luil::codicons::icon_folder_opened };
                 auto open { std::make_unique<luil::text_button_element>(luil::ui_element_id { kind_button, u8"detail-open-folder" }, open_config) };
                 open->set_cursor(luil::ui_cursor::hand);
-                open->set_tooltip(u8"탐색기에서 작업 폴더를 엽니다");
+                open->set_tooltip(std::u8string { open_folder_tooltip });
                 open->set_action(luil::ui_trigger::left_click, luil::make_message_action(open_folder_intent { u8(session.cwd) }));
                 actions->add_fit(std::move(open));
             }
@@ -1296,6 +1326,20 @@ namespace session_board {
             result->set_cursor(luil::ui_cursor::hand);
             result->set_action(luil::ui_trigger::left_click, std::move(action));
             return result;
+        }
+
+        // 창 제목 막대가 시스템의 것인 플랫폼(macOS)은 caption의 앱 단추가 서지 않는다. 같은 단추를 같은 차례로 본문 위 줄에 세운다.
+        std::unique_ptr<luil::ui_element> caption_commands(const luil::caption_config& caption)
+        {
+            const luil::stack_config config {
+                .direction = luil::stack_direction::row, .spacing = 2.0f, .padding = { row_inset, 0.0f, 8.0f, 0.0f }, .cross_alignment = luil::stack_alignment::center
+            };
+            auto row { std::make_unique<luil::stack_element>(luil::ui_element_id { kind_layout, u8"caption-commands" }, config) };
+            row->add_flexible_gap();
+            for (const auto& button : caption.app_buttons)
+                if (button.action && button.enabled)
+                    row->add(widget_button(u8"caption-" + button.key, button.tooltip, button.glyph, button.action), { .length = widget_icon_button, .cross_length = widget_icon_button });
+            return row;
         }
 
         luil::ui_action command_action(const std::uint32_t command)
@@ -1834,6 +1878,15 @@ namespace session_board {
         // 실행 파일 resource에 실린 제3자 고지(luil 고지 생성기의 원문)를 나눈다. 못 찾으면 빈 목록이다.
         std::vector<notice_component> embedded_notices()
         {
+#ifndef _WIN32
+            // macOS는 번들의 자원 폴더(`Contents/Resources`)에 원문 파일로 싣는다.
+            const auto file { platform::executable_path().parent_path().parent_path() / "Resources" / "third_party_notices.txt" };
+            std::ifstream input { file, std::ios::binary };
+            if (!input)
+                return {};
+            const std::string text { std::istreambuf_iterator<char> { input }, std::istreambuf_iterator<char> {} };
+            return parse_notices(text);
+#else
             const HMODULE module { GetModuleHandleW(nullptr) };
             const HRSRC resource { FindResourceW(module, MAKEINTRESOURCEW(IDR_THIRD_PARTY_NOTICES), RT_RCDATA) };
             if (resource == nullptr)
@@ -1844,6 +1897,7 @@ namespace session_board {
                 return {};
             // RCDATA는 끝에 NUL이 없으므로 크기로 자른다.
             return parse_notices({ static_cast<const char*>(data), SizeofResource(module, resource) });
+#endif
         }
 
         // 라이선스 목록 행의 키는 이 앞붙이에 고지의 절 순서를 붙인 것이다. UIA 검증도 이 이름으로 행을 찾는다.
@@ -1928,8 +1982,10 @@ namespace session_board {
 
     board_driver::~board_driver()
     {
+#ifdef _WIN32
         if (changes_ != INVALID_HANDLE_VALUE)
             FindCloseChangeNotification(changes_);
+#endif
     }
 
     void board_driver::start()
@@ -1946,7 +2002,9 @@ namespace session_board {
         try
         {
             std::filesystem::create_directories(directory_);
+#ifdef _WIN32
             changes_ = FindFirstChangeNotificationW(directory_.c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+#endif
             reload();
         }
         catch (...)
@@ -2198,9 +2256,9 @@ namespace session_board {
             selected_session_ = select->key;
         else if (const auto* folder { message.get<open_folder_intent>() }; folder != nullptr)
         {
-            // 탐색기를 띄우지 못해도 화면은 그대로 둔다. 폴더가 지워졌을 수 있다.
+            // 파일 관리자를 띄우지 못해도 화면은 그대로 둔다. 폴더가 지워졌을 수 있다.
             const std::filesystem::path path { folder->path };
-            ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            static_cast<void>(platform::shell_open(path));
         }
         else if (const auto* scroll { message.get<scroll_intent>() }; scroll != nullptr)
         {
@@ -2234,8 +2292,7 @@ namespace session_board {
         // 데스크톱 세션은 창을 앞으로 가져와도 다른 세션이 보일 수 있어 앱에 그 세션을 열라고 한다.
         else if (const auto link { desktop_link(*found) }; !link.empty())
         {
-            const auto result { reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) };
-            if (result > 32)
+            if (platform::shell_open(std::filesystem::path { link }))
                 notice_.clear();
             else
                 notice_ = provider_text(*found) + u8" 앱에서 세션을 열지 못했습니다.";
@@ -2274,6 +2331,7 @@ namespace session_board {
         // 머무른 판을 닫으려고 일찍 깬 것이면 세션은 다시 읽지 않는다.
         if (now < next_tick_)
             return;
+#ifdef _WIN32
         if (changes_ == INVALID_HANDLE_VALUE || codex_ != nullptr || claude_ != nullptr || antigravity_ != nullptr)
             reload();
         else if (WaitForSingleObject(changes_, 0) == WAIT_OBJECT_0)
@@ -2281,6 +2339,10 @@ namespace session_board {
             FindNextChangeNotification(changes_);
             reload();
         }
+#else
+        // 폴더 변경 알림을 따로 두지 않는다. 수집기가 있으면 Windows도 매 주기 다시 읽는다.
+        reload();
+#endif
         save_appearance();
         next_tick_ = now + std::chrono::seconds { 1 };
     }
@@ -2372,10 +2434,17 @@ namespace session_board {
         root->add(std::move(ground));
         // 창 전체의 명령은 caption의 앱 단추로 둔다. 본문은 세션만 다룬다.
         const auto caption_config { detail_caption(dark(), licenses_open_) };
-        const float caption_height { luil::caption_element::height_for(caption_config) * scale };
+        float caption_height { luil::caption_element::height_for(caption_config) * scale };
         auto caption { std::make_unique<luil::caption_element>(caption_config) };
         caption->arrange({ { 0.0f, 0.0f, width, caption_height }, scale });
         root->add(std::move(caption));
+        if (!luil::current_ui_platform().window_caption)
+        {
+            caption_height = caption_commands_height * scale;
+            auto commands { caption_commands(caption_config) };
+            commands->arrange({ { 0.0f, 0.0f, width, caption_height }, scale });
+            root->add(std::move(commands));
+        }
         if (licenses_open_)
         {
             luil::virtual_list_element* list_view { nullptr };
@@ -3233,7 +3302,7 @@ namespace session_board {
                 const luil::text_button_config open_config { .text = u8"폴더 열기", .glyph = luil::codicons::icon_folder_opened };
                 auto open { std::make_unique<luil::text_button_element>(luil::ui_element_id { kind_button, u8"preview-open-folder" }, open_config) };
                 open->set_cursor(luil::ui_cursor::hand);
-                open->set_tooltip(u8"탐색기에서 작업 폴더를 엽니다");
+                open->set_tooltip(std::u8string { open_folder_tooltip });
                 open->set_action(luil::ui_trigger::left_click, luil::make_message_action(open_folder_intent { u8(session->cwd) }));
                 actions->add_fit(std::move(open));
             }
@@ -3740,7 +3809,7 @@ namespace session_board {
             std::ifstream input { file, std::ios::binary };
             if (!input)
                 return std::nullopt;
-            const auto value { nlohmann::json::parse(input) };
+            const auto value = nlohmann::json::parse(input);
             luil::win32::window_placement placement {};
             placement.x = value.at("x").get<int>();
             placement.y = value.at("y").get<int>();
@@ -3786,7 +3855,7 @@ namespace session_board {
             std::ifstream input { file, std::ios::binary };
             if (!input)
                 return result;
-            const auto value { nlohmann::json::parse(input) };
+            const auto value = nlohmann::json::parse(input);
             if (const auto theme { value.find("theme") }; theme != value.end() && theme->is_string())
                 static_cast<void>(luil::parse_theme_preference(u8(theme->get<std::string>()), result.theme));
             // 목록에 없는 id로 두면 표시만 기본색으로 물러서고 견본은 아무것도 고르지 않은 채가 된다.
@@ -3879,12 +3948,13 @@ namespace session_board {
     }
 
     board_delegate::board_delegate(std::filesystem::path placement_file, const bool restored, single_instance* instance, widget_appearance appearance, const bool header_bottom, const bool collapsed,
-        const header_placement header)
+        const header_placement header, std::optional<luil::win32::window_placement> placement)
         : placement_file_ { std::move(placement_file) }
         , restored_ { restored }
         , header_bottom_ { header_bottom }
         , collapsed_ { collapsed }
         , header_placement_ { header }
+        , placement_ { std::move(placement) }
         , appearance_ { std::move(appearance) }
         , instance_ { instance }
     {
@@ -3896,19 +3966,25 @@ namespace session_board {
         window_.set_backdrop(appearance_.backdrop);
         window_.set_opacity(appearance_.opacity);
         window_.set_hide_on_fullscreen(appearance_.hide_on_fullscreen);
+#ifdef _WIN32
+        constexpr native_window native { nullptr };
+        constexpr const luil::win32::window_placement* restored { nullptr };
+#else
+        const native_window native { native_window_ };
+        const luil::win32::window_placement* const restored { restored_ && placement_.has_value() ? &*placement_ : nullptr };
+#endif
         if (!window_.attach(
                 restored_, header_bottom_, header_placement_,
                 [this, &host] {
-                    const RECT box { window_.bounds() };
-                    const float scale { static_cast<float>(GetDpiForWindow(window_.handle())) / 96.0f };
-                    host.post_app_message(make_window_metrics_message(static_cast<float>(box.right - box.left), static_cast<float>(box.bottom - box.top), scale));
+                    const auto size { window_.pixel_size() };
+                    host.post_app_message(make_window_metrics_message(size.width, size.height, size.scale));
                 },
                 [&host] {
                     const auto frame { host.acquire_frame() };
                     const auto theme { frame != nullptr ? frame->appearance.theme : luil::theme_preference::system };
                     return theme == luil::theme_preference::system ? system_dark() : theme == luil::theme_preference::dark;
                 },
-                [&host](const bool hidden) { host.post_app_message(luil::app_message { widget_hidden_intent { hidden } }); }))
+                [&host](const bool hidden) { host.post_app_message(luil::app_message { widget_hidden_intent { hidden } }); }, native, restored))
         {
             host.post_app_message(luil::app_message { widget_failed_intent {} });
             return;
@@ -3922,18 +3998,62 @@ namespace session_board {
                 save_window_placement(placement_file_, *placement_, window_.header_bottom(), window_.collapsed(), window_.placement());
         }
         host.post_app_message(luil::app_message { header_placement_intent { header_placement_ } });
+#ifdef _WIN32
         if (instance_ != nullptr)
             instance_->bind_window(window_.handle());
+#else
+        static_cast<void>(instance_);
+        // Windows의 캡션 판정과 같다: 머릿줄에서 caption client로 표시한 element(단추·상태 표식)만 눌림을 받고 나머지는 끌기 띠다.
+        window_.set_hit_test([&host](const float x, const float y) {
+            const auto frame { host.acquire_frame() };
+            const auto* const hit { frame != nullptr && frame->tree != nullptr ? frame->tree->hit_test(x, y) : nullptr };
+            return hit != nullptr && hit->caption_client();
+        });
+#endif
         // 위젯은 작업 표시줄에 서지 않으므로 숨기거나 끝낼 자리를 알림 영역에 둔다.
         tray_.attach(
             window_.handle(), [&host] { host.post_app_message(luil::app_message { open_detail_intent { .keep_open = true } }); },
             [&host] { host.post_app_message(luil::app_message { licenses_intent { .keep_open = true } }); });
     }
 
+#ifndef _WIN32
+    void board_delegate::on_native_window_created(luil::app_host& host, void* const window)
+    {
+        static_cast<void>(host);
+        native_window_ = window;
+    }
+
+    void board_delegate::on_native_frame(luil::app_host& host, const luil::ui_frame& frame)
+    {
+        static_cast<void>(host);
+        static_cast<void>(frame);
+        window_.sync_theme();
+    }
+
+    bool board_delegate::on_instance_arguments(luil::app_host& host, const luil::instance_arguments& arguments)
+    {
+        static_cast<void>(host);
+        static_cast<void>(arguments);
+        window_.show();
+        return true;
+    }
+#endif
+
+#ifdef _WIN32
     luil::app_message board_delegate::make_window_placement_message(const luil::win32::window_placement& placement)
     {
         if (placement_file_.empty() || placement.maximized || placement.fullscreen)
             return {};
+#else
+    luil::app_message board_delegate::make_window_placement_message(const luil::win32::window_placement& reported)
+    {
+        // macOS host는 창을 세우며 화면 가운데에 놓고 그 자리를 알린다. 위젯 창이 저장한 자리로 옮기기 전의 그 알림이 저장한 자리를 덮지 않게 한다.
+        //  - 테두리 없는 위젯을 host가 확대된 창으로 보고 옛 자리를 싣기도 해서, 알림은 계기로만 쓰고 자리는 위젯 창에서 읽는다.
+        static_cast<void>(reported);
+        if (placement_file_.empty() || window_.handle() == nullptr)
+            return {};
+        const luil::win32::window_placement placement { window_.current_placement() };
+#endif
         auto saved { placement };
         if (window_.collapsed())
         {

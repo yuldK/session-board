@@ -1,8 +1,6 @@
 #include "core/claude_desktop.h"
 
-#include <windows.h>
-
-#include <shlobj.h>
+#include "core/platform.h"
 
 #include <nlohmann/json.hpp>
 
@@ -15,16 +13,6 @@ namespace session_board {
     namespace {
         // `<루트>/<계정>/<조직>/local_*.json`이다. 더 깊이는 내려가지 않는다.
         constexpr int record_depth { 2 };
-
-        std::filesystem::path known_folder(const KNOWNFOLDERID& id)
-        {
-            PWSTR value { nullptr };
-            if (FAILED(SHGetKnownFolderPath(id, 0, nullptr, &value)))
-                return {};
-            std::filesystem::path result { value };
-            CoTaskMemFree(value);
-            return result;
-        }
 
         // 앱이 받는 ID 꼴과 같다 (`^local_[A-Za-z0-9-]{1,64}$`).
         bool desktop_id(const std::string_view value)
@@ -77,7 +65,7 @@ namespace session_board {
                 try
                 {
                     std::ifstream input { path, std::ios::binary };
-                    const auto document { nlohmann::json::parse(input) };
+                    const auto document = nlohmann::json::parse(input);
                     entry value { .time = time };
                     value.session_id = document.value("sessionId", std::string {});
                     value.cli_session_id = document.value("cliSessionId", std::string {});
@@ -106,12 +94,20 @@ namespace session_board {
     std::vector<std::filesystem::path> default_claude_desktop_roots()
     {
         std::vector<std::filesystem::path> candidates {};
-        const auto local { known_folder(FOLDERID_LocalAppData) };
-        const auto roaming { known_folder(FOLDERID_RoamingAppData) };
+        std::filesystem::path local {};
+        try
+        {
+            local = platform::local_data_directory();
+        }
+        catch (...)
+        {
+        }
+        const auto roaming { platform::roaming_data_directory() };
         // 폴더를 훑다 권한 오류가 나도 그때까지 찾은 위치는 쓴다.
         try
         {
             std::error_code error {};
+            // Windows 데스크톱 앱(설치본과 스토어판)의 자리다. macOS에는 이 폴더들이 없다.
             if (!local.empty())
             {
                 for (const auto& item : std::filesystem::directory_iterator { local / L"Claude-Data", error })
@@ -124,6 +120,7 @@ namespace session_board {
         catch (...)
         {
         }
+        // Windows의 `%APPDATA%\Claude`, macOS의 `~/Library/Application Support/Claude`다.
         if (!roaming.empty())
             candidates.push_back(roaming / L"Claude" / L"claude-code-sessions");
         std::vector<std::filesystem::path> result {};

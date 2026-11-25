@@ -1,7 +1,7 @@
 #include "core/antigravity_monitor.h"
 #include "core/local_record.h"
 
-#include <windows.h>
+#include "test_support.h"
 
 #include <nlohmann/json.hpp>
 
@@ -52,7 +52,7 @@ namespace session_board {
             require(view.status == session_status::running && !view.turn_closed && view.summary.empty() && view.updated_ms == iso_time_ms("2026-10-28T12:32:11Z"), "Turn not started.");
 
             // 비공개 thinking은 쓰지 않고 공개 content의 첫 문장만 쓴다. 도구 인자의 명령은 어디에도 남기지 않는다.
-            auto planner { step(1, "MODEL", "PLANNER_RESPONSE", "DONE", { { "thinking", "비공개 추론" }, { "content", "**구조를 먼저 확인하겠습니다.** 그다음 고칩니다." } }) };
+            auto planner = step(1, "MODEL", "PLANNER_RESPONSE", "DONE", { { "thinking", "비공개 추론" }, { "content", "**구조를 먼저 확인하겠습니다.** 그다음 고칩니다." } });
             planner["tool_calls"].push_back(call("read_file", { { "Path", "\"E:\\\\fixture\\\\src\\\\a.cpp\"" }, { "StartLine", "1" } }));
             planner["tool_calls"].push_back(call("run_command", { { "CommandLine", "Remove-Item secret" }, { "toolSummary", "\"파일 목록 조회\"" }, { "Cwd", "E:\\fixture" } }));
             reader.consume(planner);
@@ -65,7 +65,7 @@ namespace session_board {
             const std::string task { conversation + "/task-3" };
             std::string started { "Created At: 2026-10-28T21:32:18+09:00\nTool is running as a background task with task id: " + task };
             started += "\nTask Description: Remove-Item secret\nLog output: x";
-            const auto background { step(3, "MODEL", "GENERIC", "RUNNING", { { "content", started } }) };
+            const auto background = step(3, "MODEL", "GENERIC", "RUNNING", { { "content", started } });
             reader.consume(background);
             require(view.active_tools.empty() && view.activity == "분석 또는 응답 작성 중" && view.status == session_status::running, "Background start kept the tool waiting.");
             require(view.children.size() == 1 && view.children[0].child_id == task && view.children[0].kind == child_kind::background_command, "Background command not a child.");
@@ -178,7 +178,7 @@ namespace session_board {
                 << nlohmann::json { { "projectResources", { { "resources", { { { "folderUri", "file:///e%3A/fixture" } } } } } } }.dump();
             std::ofstream { home / "config" / "projects" / "broken.json", std::ios::binary } << "{ not json";
             const auto path { logs / "transcript.jsonl" };
-            auto first_tool { step(1, "MODEL", "PLANNER_RESPONSE", "DONE", { { "content", "기존 대화를 확인 중입니다." } }) };
+            auto first_tool = step(1, "MODEL", "PLANNER_RESPONSE", "DONE", { { "content", "기존 대화를 확인 중입니다." } });
             first_tool["tool_calls"].push_back(call("read_file", { { "Path", "e:\\fixture\\a.txt" } }));
             write_lines(path, { step(0, "USER_EXPLICIT", "USER_INPUT", "DONE", { { "content", "<USER_REQUEST>\n요청\n</USER_REQUEST>" } }), first_tool });
             std::ofstream { path, std::ios::binary | std::ios::app } << "{ broken line\n";
@@ -187,14 +187,13 @@ namespace session_board {
             const auto lock { product / "presence" / (conversation + ".lock") };
             std::ofstream { lock }.close();
             require(!file_lock_held(lock), "Released presence lock considered open.");
-            const auto close_handle { [](void* handle) { CloseHandle(handle); } };
-            std::unique_ptr<void, decltype(close_handle)> held { CreateFileW(lock.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) };
-            require(held.get() != INVALID_HANDLE_VALUE && file_lock_held(lock), "Exclusive presence lock not detected.");
+            test::held_lock held { lock, test::held_lock::style::exclusive_open };
+            require(held.held() && file_lock_held(lock), "Exclusive presence lock not detected.");
             // 기록이 아직 없는 열린 대화도 잠금만으로 보인다.
             const std::string fresh { "11111111-2222-3333-4444-555555555555" };
             const auto fresh_lock { product / "presence" / (fresh + ".lock") };
             std::ofstream { fresh_lock }.close();
-            std::unique_ptr<void, decltype(close_handle)> fresh_held { CreateFileW(fresh_lock.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) };
+            test::held_lock fresh_held { fresh_lock, test::held_lock::style::exclusive_open };
             // `presence`가 없는 제품의 기록은 최근 기록으로만 보인다.
             const std::string ide { "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" };
             const auto ide_logs { home / "antigravity-ide" / "brain" / ide / ".system_generated" / "logs" };
@@ -238,16 +237,16 @@ namespace session_board {
             // 응답 도중에 닫힌 대화는 작업 중으로 남지 않는다.
             write_lines(path, { step(4, "USER_EXPLICIT", "USER_INPUT", "DONE", { { "content", "<USER_REQUEST>\n다음\n</USER_REQUEST>" } }) }, true);
             require(wait(conversation, [](const auto& session) { return session.status == session_status::running; }), "Next turn not collected.");
-            held.reset();
+            held.release();
             require(wait(conversation, [](const auto& session) { return !session.runtime_loaded && session.status == session_status::ended; }), "Closed conversation left working.");
-            fresh_held.reset();
+            fresh_held.release();
         }
     } // namespace
 } // namespace session_board
 
 int main()
 {
-    const auto directory { std::filesystem::temp_directory_path() / (L"session-board-antigravity-test-" + std::to_wstring(GetCurrentProcessId())) };
+    const auto directory { session_board::test::temporary_directory("session-board-antigravity-test") };
     try
     {
         std::filesystem::remove_all(directory);
