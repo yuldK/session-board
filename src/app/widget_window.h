@@ -72,7 +72,7 @@ namespace session_board {
     // 주 창을 위젯으로 쓴다: 테두리·작업 표시줄 없이 항상 위에 뜨고, 그림의 투명도대로 뒤가 비친다.
     // 상세 화면은 따로 뜨는 독립 창이라 이 창은 위젯 모양에서 바뀌지 않는다.
     //  - Windows(widget_window.cpp)는 luil 창을 subclass해 DWM 합성·창 배치를 고친다.
-    //  - macOS(widget_window_macos.mm)는 luil이 건넨 NSWindow를 테두리 없는 떠 있는 창으로 바꾸고, 끌기·크기·흐림을 직접 맡는다.
+    //  - macOS(widget_window_macos.mm)는 luil이 테두리 없는 비치는 창으로 세운 NSWindow에 머릿줄 기준 끌기·접기·흐림·공간 참여를 더한다.
     //    길이는 화면 점(point) 단위로 셈하고 알릴 때 배율을 곱해 물리 픽셀로 낸다.
     class widget_window final
     {
@@ -85,10 +85,10 @@ namespace session_board {
         // `dark`는 지금 앱 테마가 어두운가다. acrylic 색 막을 명암에 맞춘다.
         //  - 머릿줄 위치를 위·아래로 정해 두었으면 저장한 방향보다 그것을 따른다.
         //  - `fullscreen_changed`는 전체 화면 앱에 가려 숨었는가가 바뀔 때 부른다. 참이면 숨었다.
-        //  - macOS는 luil이 창 자리를 되살리지 않으므로 `placement`(저장한 자리)를 여기서 맞춘다. Windows는 luil이 이미 세웠다.
+        //  - macOS는 luil이 `on_native_window_created`로 건넨 주 창을 `window`로 받는다. Windows는 luil host에서 찾는다.
         [[nodiscard]] bool attach(bool keep_size, bool header_bottom, header_placement placement
             , std::function<void()> layout_changed, std::function<bool()> dark, std::function<void(bool)> fullscreen_changed
-            , native_window window = nullptr, const luil::win32::window_placement* restored = nullptr
+            , native_window window = nullptr
         );
         void set_backdrop(widget_backdrop backdrop);
         // 위젯이 있는 모니터를 통째로 덮는 앱이 앞에 오면 위젯을 숨길지다. 창을 붙이기 전에는 값만 둔다.
@@ -121,13 +121,14 @@ namespace session_board {
         [[nodiscard]] widget_backdrop backdrop() const noexcept;
         [[nodiscard]] float opacity() const noexcept;
 #ifndef _WIN32
-        // 창 안 물리 픽셀 자리가 머릿줄의 caption client(단추·상태 표식)인가다. 아니면 머릿줄의 그 자리를 눌러 창을 끈다.
-        //  - macOS host는 비클라이언트 판정이 없어 끌기 띠를 이 창이 가른다. 게시된 tree의 hit test로 답한다.
+        // 창 안 물리 픽셀 자리가 머릿줄의 caption client(단추·상태 표식)인가다. 끌기 띠의 두 번 누르기를 거를 때 쓴다.
+        //  - 끌기 판정은 luil이 게시된 caption으로 한다. 같은 판정을 게시된 tree의 hit test로 답한다.
         void set_hit_test(std::function<bool(float x, float y)> interactive);
         // 앱 테마가 바뀌었으면 흐림 재질의 명암을 다시 맞춘다. 새 frame마다 UI thread에서 부른다.
         void sync_theme();
-        // 지금 창 사각형을 luil의 창 배치 단위(점에 주 화면 배율을 곱한 픽셀, 왼쪽 위 원점)로 낸다. 저장할 자리다.
-        [[nodiscard]] luil::win32::window_placement current_placement() const;
+        // 머릿줄을 끄는 한 걸음이다 (`window_delegate::on_window_moving`). `bounds`는 luil이 옮길 창 사각형(화면 픽셀)이다.
+        //  - Windows의 WM_MOVING·WM_WINDOWPOSCHANGING과 같이 머릿줄이 포인터를 따르고, 목록은 들어갈 쪽으로 편다. 크기도 여기서 바꾼다.
+        void moving(luil::screen_rect& bounds);
 #endif
 
     private:
@@ -172,13 +173,13 @@ namespace session_board {
         // acrylic 색 막을 건 명암이다. 테마가 바뀌면 다시 건다.
         bool tinted_dark_ { true };
 #else
-        // 머릿줄을 눌렀으면 창을 끌고 참이다. `event`는 그 누름의 `NSEvent*`다.
-        [[nodiscard]] bool drag_header(void* event);
+        // 머릿줄 끌기 띠의 두 번 누르기면 참이다. luil은 그것을 창 확대로 받지만 위젯은 Windows처럼 확대하지 않는다.
+        //  - 누를 때마다 끌기가 시작할 머릿줄 자리를 함께 든다. `event`는 그 누름의 `NSEvent*`다.
+        [[nodiscard]] bool header_pressed(void* event);
         // 머릿줄 화면 자리(점, 아래로 느는 좌표)를 두고 작업 영역 안에 창을 맞춘다. 높이는 접기 전 높이다.
         void place(double x, double header_y, double width, double height);
         // 지금 창 사각형을 다시 맞춘다 (사용자가 크기를 바꿨거나 화면 배치가 바뀌었다).
         void refit();
-        void apply_level();
         void apply_spaces();
         void apply_composition();
         // NSWindow·흐림 view·이벤트 감시를 든다 (Objective-C 객체라 .mm에만 정의한다).

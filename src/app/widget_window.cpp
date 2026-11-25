@@ -139,7 +139,7 @@ namespace session_board {
 
     bool widget_window::attach(const bool keep_size, const bool header_bottom, const header_placement placement
         , std::function<void()> layout_changed, std::function<bool()> dark, std::function<void(bool)> fullscreen_changed
-        , const native_window, const luil::win32::window_placement*
+        , const native_window
     )
     {
         EnumThreadWindows(GetCurrentThreadId(), find_main_window, reinterpret_cast<LPARAM>(&window_));

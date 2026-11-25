@@ -425,7 +425,7 @@ namespace session_board {
         // `appearance`의 흐림·진하기로 위젯 창의 DWM 합성을 처음부터 맞춘다.
         // `collapsed`면 목록을 접은 채로 연다 (지난번에 접어 둔 채 닫은 실행).
         // `header`가 위·아래면 머릿줄을 그 끝에 두고 화면 끝에 닿아도 뒤집지 않는다.
-        // `placement`은 저장한 자리다. luil이 창 자리를 되살리지 않는 macOS에서 위젯 창이 그 자리로 연다.
+        // `placement`은 저장한 자리다 (macOS는 luil이 `initial_placement`로 그 자리에 연다). 접힌 채 연 실행이 접힘을 다시 저장할 때 쓴다.
         board_delegate(std::filesystem::path placement_file, bool restored, single_instance* instance, widget_appearance appearance = {}, bool header_bottom = false, bool collapsed = false,
             header_placement header = header_placement::automatic, std::optional<luil::win32::window_placement> placement = std::nullopt);
         void on_started(luil::app_host& host) override;
@@ -433,14 +433,19 @@ namespace session_board {
         [[nodiscard]] luil::app_message make_window_metrics_message(float width, float height, float scale) override;
         [[nodiscard]] luil::app_message make_window_placement_message(const luil::win32::window_placement& placement) override;
 #ifndef _WIN32
-        // macOS host는 주 창(`NSWindow*`)을 on_started 앞에 건넨다. 위젯 창은 그것을 붙잡아 테두리 없는 떠 있는 창으로 바꾼다.
+        // macOS host는 주 창(`NSWindow*`)을 on_started 앞에 건넨다. 위젯 창은 그것을 붙잡아 접기·흐림·공간 참여를 건다.
         void on_native_window_created(luil::app_host& host, void* window) override;
         void on_native_frame(luil::app_host& host, const luil::ui_frame& frame) override;
         // 둘째 실행이 보낸 `--show`다. 숨은 위젯도 다시 보이고 앞으로 세운다.
         [[nodiscard]] bool on_instance_arguments(luil::app_host& host, const luil::instance_arguments& arguments) override;
+        // 머릿줄 끌기의 한 걸음이다. 위젯 창이 머릿줄 기준으로 자리를 맞춘다.
+        void on_window_moving(luil::app_host& host, luil::screen_rect& bounds) override;
 #endif
 
     private:
+        // luil이 마지막으로 알린 배치를 지금 접힘·머릿줄 방향으로 저장한다. 접혀 있으면 펼친 크기로 바꿔 쓴다.
+        void save_reported_placement();
+
         widget_window window_ {};
 #ifndef _WIN32
         native_window native_window_ { nullptr };
@@ -453,6 +458,9 @@ namespace session_board {
         header_placement header_placement_ { header_placement::automatic };
         // 마지막으로 저장한 펼친 자리다. 접고 펼칠 때 자리는 그대로 두고 접힘만 바꿔 다시 쓴다.
         std::optional<luil::win32::window_placement> placement_ {};
+        // luil이 마지막으로 알린 배치(창 사각형 그대로)와 그때 저장한 머릿줄 방향이다.
+        std::optional<luil::win32::window_placement> reported_ {};
+        bool saved_header_bottom_ { false };
         widget_appearance appearance_ {};
         single_instance* instance_ { nullptr };
     };

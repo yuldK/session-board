@@ -52,8 +52,6 @@ namespace session_board {
 #endif
         // 상세 화면의 치수다 (논리 픽셀). 행과 머리글은 luil의 목록 치수를 따른다.
         constexpr float toolbar_height { 48.0f };
-        // 시스템 제목 막대를 쓰는 플랫폼에서 caption 앱 단추를 세우는 줄의 높이다.
-        constexpr float caption_commands_height { 36.0f };
         constexpr float status_bar_height { 24.0f };
         constexpr float group_header_height { 28.0f };
         constexpr float session_row_height { 48.0f };
@@ -1328,20 +1326,6 @@ namespace session_board {
             return result;
         }
 
-        // 창 제목 막대가 시스템의 것인 플랫폼(macOS)은 caption의 앱 단추가 서지 않는다. 같은 단추를 같은 차례로 본문 위 줄에 세운다.
-        std::unique_ptr<luil::ui_element> caption_commands(const luil::caption_config& caption)
-        {
-            const luil::stack_config config {
-                .direction = luil::stack_direction::row, .spacing = 2.0f, .padding = { row_inset, 0.0f, 8.0f, 0.0f }, .cross_alignment = luil::stack_alignment::center
-            };
-            auto row { std::make_unique<luil::stack_element>(luil::ui_element_id { kind_layout, u8"caption-commands" }, config) };
-            row->add_flexible_gap();
-            for (const auto& button : caption.app_buttons)
-                if (button.action && button.enabled)
-                    row->add(widget_button(u8"caption-" + button.key, button.tooltip, button.glyph, button.action), { .length = widget_icon_button, .cross_length = widget_icon_button });
-            return row;
-        }
-
         luil::ui_action command_action(const std::uint32_t command)
         {
             return [command](const luil::ui_action_context&) -> std::vector<luil::input_action> {
@@ -2380,6 +2364,8 @@ namespace session_board {
         frame->appearance.theme = theme_;
         frame->appearance.accent_id = accent_id_;
         frame->style = style_;
+        // 항상 위는 위젯 창의 층이다. macOS host가 이 값으로 옮긴다 (Windows는 위젯 창이 직접 건다).
+        frame->topmost = pinned_;
         // 세부 정보 팝업의 자리는 카드를 그린 tree가 배치 뒤에 채운다.
         preview_top_.reset();
         actions_right_.reset();
@@ -2434,17 +2420,10 @@ namespace session_board {
         root->add(std::move(ground));
         // 창 전체의 명령은 caption의 앱 단추로 둔다. 본문은 세션만 다룬다.
         const auto caption_config { detail_caption(dark(), licenses_open_) };
-        float caption_height { luil::caption_element::height_for(caption_config) * scale };
+        const float caption_height { luil::caption_element::height_for(caption_config) * scale };
         auto caption { std::make_unique<luil::caption_element>(caption_config) };
         caption->arrange({ { 0.0f, 0.0f, width, caption_height }, scale });
         root->add(std::move(caption));
-        if (!luil::current_ui_platform().window_caption)
-        {
-            caption_height = caption_commands_height * scale;
-            auto commands { caption_commands(caption_config) };
-            commands->arrange({ { 0.0f, 0.0f, width, caption_height }, scale });
-            root->add(std::move(commands));
-        }
         if (licenses_open_)
         {
             luil::virtual_list_element* list_view { nullptr };
@@ -3925,7 +3904,7 @@ namespace session_board {
             std::ifstream input { file, std::ios::binary };
             if (!input)
                 return header_placement::automatic;
-            const auto name { nlohmann::json::parse(input).value("header_placement", std::string {}) };
+            const auto name = nlohmann::json::parse(input).value("header_placement", std::string {});
             return name == "top" ? header_placement::top : name == "bottom" ? header_placement::bottom : header_placement::automatic;
         }
         catch (...)
@@ -3968,23 +3947,26 @@ namespace session_board {
         window_.set_hide_on_fullscreen(appearance_.hide_on_fullscreen);
 #ifdef _WIN32
         constexpr native_window native { nullptr };
-        constexpr const luil::win32::window_placement* restored { nullptr };
 #else
         const native_window native { native_window_ };
-        const luil::win32::window_placement* const restored { restored_ && placement_.has_value() ? &*placement_ : nullptr };
 #endif
         if (!window_.attach(
                 restored_, header_bottom_, header_placement_,
                 [this, &host] {
                     const auto size { window_.pixel_size() };
                     host.post_app_message(make_window_metrics_message(size.width, size.height, size.scale));
+#ifndef _WIN32
+                    // macOS host는 창 사각형이 그대로면 끌기 끝에 배치를 다시 알리지 않는다. 화면 끝에서 머릿줄만 뒤집힌 끌기는 여기서 저장한다.
+                    if (window_.header_bottom() != saved_header_bottom_)
+                        save_reported_placement();
+#endif
                 },
                 [&host] {
                     const auto frame { host.acquire_frame() };
                     const auto theme { frame != nullptr ? frame->appearance.theme : luil::theme_preference::system };
                     return theme == luil::theme_preference::system ? system_dark() : theme == luil::theme_preference::dark;
                 },
-                [&host](const bool hidden) { host.post_app_message(luil::app_message { widget_hidden_intent { hidden } }); }, native, restored))
+                [&host](const bool hidden) { host.post_app_message(luil::app_message { widget_hidden_intent { hidden } }); }, native))
         {
             host.post_app_message(luil::app_message { widget_failed_intent {} });
             return;
@@ -4003,7 +3985,7 @@ namespace session_board {
             instance_->bind_window(window_.handle());
 #else
         static_cast<void>(instance_);
-        // Windows의 캡션 판정과 같다: 머릿줄에서 caption client로 표시한 element(단추·상태 표식)만 눌림을 받고 나머지는 끌기 띠다.
+        // luil의 caption 판정과 같다: 머릿줄에서 caption client로 표시한 element(단추·상태 표식)만 눌림을 받고 나머지는 끌기 띠다.
         window_.set_hit_test([&host](const float x, const float y) {
             const auto frame { host.acquire_frame() };
             const auto* const hit { frame != nullptr && frame->tree != nullptr ? frame->tree->hit_test(x, y) : nullptr };
@@ -4037,33 +4019,42 @@ namespace session_board {
         window_.show();
         return true;
     }
+
+    void board_delegate::on_window_moving(luil::app_host& host, luil::screen_rect& bounds)
+    {
+        static_cast<void>(host);
+        window_.moving(bounds);
+    }
 #endif
 
-#ifdef _WIN32
     luil::app_message board_delegate::make_window_placement_message(const luil::win32::window_placement& placement)
     {
         if (placement_file_.empty() || placement.maximized || placement.fullscreen)
             return {};
-#else
-    luil::app_message board_delegate::make_window_placement_message(const luil::win32::window_placement& reported)
-    {
-        // macOS host는 창을 세우며 화면 가운데에 놓고 그 자리를 알린다. 위젯 창이 저장한 자리로 옮기기 전의 그 알림이 저장한 자리를 덮지 않게 한다.
-        //  - 테두리 없는 위젯을 host가 확대된 창으로 보고 옛 자리를 싣기도 해서, 알림은 계기로만 쓰고 자리는 위젯 창에서 읽는다.
-        static_cast<void>(reported);
-        if (placement_file_.empty() || window_.handle() == nullptr)
+#ifndef _WIN32
+        // 위젯 창을 붙이기 전의 알림은 머릿줄 방향·접힘을 모르는 채라 저장하지 않는다. 붙인 뒤의 알림이 곧 온다.
+        if (window_.handle() == nullptr)
             return {};
-        const luil::win32::window_placement placement { window_.current_placement() };
 #endif
-        auto saved { placement };
+        reported_ = placement;
+        save_reported_placement();
+        return {};
+    }
+
+    void board_delegate::save_reported_placement()
+    {
+        if (placement_file_.empty() || !reported_.has_value())
+            return;
+        auto saved { *reported_ };
         if (window_.collapsed())
         {
             saved.height = window_.expanded_height();
             if (window_.header_bottom())
-                saved.y -= saved.height - placement.height;
+                saved.y -= saved.height - reported_->height;
         }
         placement_ = saved;
-        save_window_placement(placement_file_, saved, window_.header_bottom(), window_.collapsed(), window_.placement());
-        return {};
+        saved_header_bottom_ = window_.header_bottom();
+        save_window_placement(placement_file_, saved, saved_header_bottom_, window_.collapsed(), window_.placement());
     }
 
     void board_delegate::execute_app_ui_command(luil::app_host& host, const luil::app_ui_command& command)
